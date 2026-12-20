@@ -1,0 +1,446 @@
+import { EMPTY_SURVEY_FIELDS, normalizeHeaderKey, resolveFieldKey } from '../constants';
+import type {
+  FileImportDetail,
+  ImportSummary,
+  LocationId,
+  SurveyDataFields,
+  SurveyFieldKey,
+  SurveyRecord,
+} from '../types';
+
+function makeId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `id_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function cleanCellValue(raw: string): string {
+  return String(raw ?? '')
+    .replace(/[\u00a0\u200b\u200c\u200d\ufeff]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function buildFingerprint(fields: Partial<SurveyDataFields>): string {
+  const keyParts = [
+    fields.timestamp,
+    fields.child_name,
+    fields.parent_name,
+    fields.child_age,
+    fields.attitude,
+    fields.interests,
+    fields.barriers,
+    fields.tutor_respect,
+    fields.tutor_pace,
+    fields.tutor_help,
+    fields.tutor_info,
+    fields.comment,
+    fields.parent_contact,
+  ];
+  return keyParts
+    .map((p) => String(p || '').trim().toLowerCase().replace(/\s+/g, ' '))
+    .join('|');
+}
+
+function mapRawObjectToFields(raw: Record<string, string>): SurveyDataFields | null {
+  const out: SurveyDataFields = { ...EMPTY_SURVEY_FIELDS };
+  let matched = 0;
+
+  Object.entries(raw).forEach(([k, v]) => {
+    const mapped: SurveyFieldKey | undefined = resolveFieldKey(k);
+    if (mapped) {
+      const cleaned = cleanCellValue(v);
+      if (cleaned || !out[mapped]) {
+        out[mapped] = cleaned;
+      }
+      matched++;
+    }
+  });
+
+  if (matched < 3) return null;
+  return out;
+}
+
+function parseCsvRows(text: string): SurveyDataFields[] {
+  const clean = text.replace(/^\ufeff/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const firstLine = clean.split('\n')[0] || '';
+  const sc = firstLine.split(';').length;
+  const cm = firstLine.split(',').length;
+  const tb = firstLine.split('\t').length;
+  const delim = tb >= sc && tb >= cm && tb > 1 ? '\t' : sc >= cm ? ';' : ',';
+
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQ = false;
+
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    const nx = clean[i + 1];
+    if (inQ) {
+      if (ch === '"' && nx === '"') {
+        cell += '"';
+        i++;
+      } else if (ch === '"') {
+        inQ = false;
+      } else {
+        cell += ch;
+      }
+    } else {
+      if (ch === '"') {
+        inQ = true;
+      } else if (ch === delim) {
+        row.push(cell.trim());
+        cell = '';
+      } else if (ch === '\n') {
+        row.push(cell.trim());
+        if (row.some((c) => c !== '')) rows.push(row);
+        row = [];
+        cell = '';
+      } else {
+        cell += ch;
+      }
+    }
+  }
+  row.push(cell.trim());
+  if (row.some((c) => c !== '')) rows.push(row);
+
+  if (rows.length < 2) return [];
+  const headers = rows[0].map((h) => normalizeHeaderKey(h));
+  const result: SurveyDataFields[] = [];
+
+  for (let rIdx = 1; rIdx < rows.length; rIdx++) {
+    const cols = rows[rIdx];
+    const obj: Record<string, string> = {};
+    headers.forEach((h, i) => {
+      obj[h] = cols[i] !== undefined ? cols[i] : '';
+    });
+    const mapped = mapRawObjectToFields(obj);
+    if (mapped) result.push(mapped);
+  }
+  return result;
+}
+
+function parseTxtRecord(text: string): SurveyDataFields | null {
+  const clean = text.replace(/^\ufeff/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const raw: Record<string, string> = {};
+  let currentKey = '';
+
+  clean.split('\n').forEach((line) => {
+    const trimmedLine = line.trim();
+    if (!trimmedLine) return;
+
+    // Support "Key: Value" and "Key\tValue"
+    const colonIdx = trimmedLine.indexOf(':');
+    const tabIdx = trimmedLine.indexOf('\t');
+    let sepIdx = -1;
+    if (colonIdx !== -1 && (tabIdx === -1 || colonIdx < tabIdx)) {
+      sepIdx = colonIdx;
+    } else if (tabIdx !== -1) {
+      sepIdx = tabIdx;
+    }
+
+    if (sepIdx !== -1) {
+      const candidateKey = trimmedLine.slice(0, sepIdx);
+      const resolved = resolveFieldKey(candidateKey);
+      if (resolved) {
+        const val = cleanCellValue(trimmedLine.slice(sepIdx + 1));
+        if (val || !raw[resolved]) {
+          raw[resolved] = val;
+        }
+        currentKey = resolved;
+        return;
+      }
+    }
+
+    if (currentKey) {
+      raw[currentKey] = cleanCellValue(`${raw[currentKey] || ''} ${trimmedLine}`);
+    }
+  });
+
+  return mapRawObjectToFields(raw);
+}
+
+function extractKeyValueFromRow(tr: Element): { key: SurveyFieldKey; value: string } | null {
+  // Use direct child cells so outer layout tables wrapping inner tables never corrupt values
+  const directCells = Array.from(tr.querySelectorAll(':scope > th, :scope > td'));
+  const cells = directCells.length >= 2 ? directCells : Array.from(tr.querySelectorAll('th, td'));
+  if (cells.length < 2) return null;
+
+  // Skip wrapper rows whose cell contains an inner table (inner rows will be read directly)
+  if (cells.some((c) => c.querySelector('table'))) return null;
+
+  // Normal 2-column row: [Question | Answer]
+  const k0 = resolveFieldKey(cells[0].textContent || '');
+  if (k0) {
+    return {
+      key: k0,
+      value: cleanCellValue(cells[1].textContent || ''),
+    };
+  }
+
+  // 3+ column row (e.g., [№ | Question | Answer])
+  if (cells.length >= 3) {
+    const k1 = resolveFieldKey(cells[1].textContent || '');
+    if (k1) {
+      return {
+        key: k1,
+        value: cleanCellValue(cells[2].textContent || ''),
+      };
+    }
+  }
+
+  return null;
+}
+
+function parseHorizontalHtmlTable(table: Element): SurveyDataFields[] {
+  const trs = Array.from(table.querySelectorAll(':scope > thead > tr, :scope > tbody > tr, :scope > tr'));
+  if (trs.length < 2) return [];
+  const headerCells = Array.from(trs[0].querySelectorAll(':scope > th, :scope > td')).map((c) =>
+    cleanCellValue(c.textContent || '')
+  );
+  if (headerCells.length < 4) return [];
+  const matchedHeaders = headerCells.filter((h) => resolveFieldKey(h)).length;
+  if (matchedHeaders < 4) return [];
+
+  const results: SurveyDataFields[] = [];
+  for (let i = 1; i < trs.length; i++) {
+    const cols = Array.from(trs[i].querySelectorAll(':scope > th, :scope > td')).map((c) =>
+      cleanCellValue(c.textContent || '')
+    );
+    const obj: Record<string, string> = {};
+    headerCells.forEach((h, idx) => {
+      if (h) obj[h] = cols[idx] ?? '';
+    });
+    const mapped = mapRawObjectToFields(obj);
+    if (mapped) results.push(mapped);
+  }
+  return results;
+}
+
+function parseWordHtml(htmlText: string): SurveyDataFields[] {
+  try {
+    const doc = new DOMParser().parseFromString(htmlText, 'text/html');
+
+    // 1. Always merge ALL key-value <tr> rows across the ENTIRE .doc/.html file into ONE survey record.
+    //    (KIBERone .doc files often contain multiple section tables — splitting per table would turn
+    //    1 parent survey into 4-5 partial "anonymous" records!)
+    const combinedRaw: Record<string, string> = {};
+    let verticalMatchedKeys = 0;
+
+    doc.querySelectorAll('tr').forEach((tr) => {
+      const pair = extractKeyValueFromRow(tr);
+      if (pair) {
+        if (!Object.prototype.hasOwnProperty.call(combinedRaw, pair.key)) {
+          verticalMatchedKeys++;
+        }
+        if (pair.value || !combinedRaw[pair.key]) {
+          combinedRaw[pair.key] = pair.value;
+        }
+      }
+    });
+
+    // Also inspect non-table plain text lines for any missing fields (e.g. header paragraphs)
+    const rawHtmlNoTables = (doc.body?.innerHTML || htmlText).replace(/<table[\s\S]*?<\/table>/gi, '\n');
+    const outsideLines = rawHtmlNoTables
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ');
+    const outsideTxt = parseTxtRecord(outsideLines);
+
+    const verticalSurvey = verticalMatchedKeys >= 3 ? mapRawObjectToFields(combinedRaw) : null;
+
+    if (verticalSurvey) {
+      if (outsideTxt) {
+        (Object.keys(outsideTxt) as SurveyFieldKey[]).forEach((k) => {
+          if (!verticalSurvey[k] && outsideTxt[k]) {
+            verticalSurvey[k] = outsideTxt[k];
+          }
+        });
+      }
+      return [verticalSurvey];
+    }
+
+    // 2. Fallback: horizontal spreadsheet table exported as HTML/.doc (header row + multiple survey rows)
+    const tables = Array.from(doc.querySelectorAll('table'));
+    const horizResults: SurveyDataFields[] = [];
+    tables.forEach((table) => {
+      const horiz = parseHorizontalHtmlTable(table);
+      if (horiz.length) horizResults.push(...horiz);
+    });
+    if (horizResults.length) return horizResults;
+
+    // 3. Fallback: whole document parsed as plain text key:value lines
+    const allLines = (doc.body?.innerHTML || htmlText)
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ');
+    const txtOne = parseTxtRecord(allLines);
+    return txtOne ? [txtOne] : [];
+  } catch {
+    return [];
+  }
+}
+
+async function readFileWithSmartEncoding(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+
+  // Detect UTF-16LE / UTF-16BE BOM (common in Windows Excel/Word exports)
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    try {
+      return new TextDecoder('utf-16le').decode(buffer);
+    } catch {
+      // fall through
+    }
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    try {
+      return new TextDecoder('utf-16be').decode(buffer);
+    } catch {
+      // fall through
+    }
+  }
+
+  const utf8Decoder = new TextDecoder('utf-8', { fatal: false });
+  const utf8Text = utf8Decoder.decode(buffer);
+
+  const declaresWin1251 = /charset\s*=\s*["']?(?:windows-1251|cp1251)/i.test(utf8Text.slice(0, 1024));
+  if (declaresWin1251 || utf8Text.includes('\ufffd')) {
+    try {
+      const win1251 = new TextDecoder('windows-1251');
+      return win1251.decode(buffer);
+    } catch {
+      return utf8Text;
+    }
+  }
+  return utf8Text;
+}
+
+export async function parseSurveyFiles(
+  fileList: FileList | File[],
+  options: {
+    location: LocationId;
+    groupId: string | null;
+    existingFingerprints: Set<string>;
+    skipDuplicates?: boolean;
+  }
+): Promise<{ records: SurveyRecord[]; summary: ImportSummary }> {
+  const files = Array.from(fileList || []);
+  const seen = new Set(options.existingFingerprints);
+  const skipDup = options.skipDuplicates !== false;
+  const records: SurveyRecord[] = [];
+  const details: FileImportDetail[] = [];
+
+  let addedRecords = 0;
+  let duplicateRecords = 0;
+  let failedFiles = 0;
+  const uploadedAt = new Date().toISOString();
+
+  for (const file of files) {
+    const fileName = file.name;
+    try {
+      const text = await readFileWithSmartEncoding(file);
+      if (!text.trim()) {
+        failedFiles++;
+        details.push({
+          fileName,
+          status: 'error',
+          added: 0,
+          duplicates: 0,
+          message: 'Пустой файл',
+        });
+        continue;
+      }
+
+      const lower = fileName.toLowerCase();
+      let parsed: SurveyDataFields[] = [];
+
+      if (lower.endsWith('.csv')) {
+        parsed = parseCsvRows(text);
+      } else if (lower.endsWith('.doc') || lower.endsWith('.html') || lower.endsWith('.htm') || text.includes('<table')) {
+        parsed = parseWordHtml(text);
+        if (!parsed.length) {
+          const one = parseTxtRecord(text);
+          if (one) parsed = [one];
+        }
+      } else {
+        const one = parseTxtRecord(text);
+        if (one) {
+          parsed = [one];
+        } else {
+          parsed = parseWordHtml(text);
+          if (!parsed.length) parsed = parseCsvRows(text);
+        }
+      }
+
+      if (!parsed.length) {
+        failedFiles++;
+        details.push({
+          fileName,
+          status: 'error',
+          added: 0,
+          duplicates: 0,
+          message: 'Не удалось распознать поля анкеты',
+        });
+        continue;
+      }
+
+      let fileAdded = 0;
+      let fileDup = 0;
+
+      for (const fields of parsed) {
+        const fp = buildFingerprint(fields);
+        if (skipDup && fp.replace(/\|/g, '').length > 0 && seen.has(fp)) {
+          fileDup++;
+          duplicateRecords++;
+          continue;
+        }
+        seen.add(fp);
+        fileAdded++;
+        addedRecords++;
+        records.push({
+          ...fields,
+          id: makeId(),
+          location: options.location,
+          groupId: options.groupId,
+          sourceFile: fileName,
+          uploadedAt,
+          fingerprint: fp,
+        });
+      }
+
+      details.push({
+        fileName,
+        status: fileAdded > 0 ? 'ok' : 'duplicate',
+        added: fileAdded,
+        duplicates: fileDup,
+        message:
+          fileAdded === 0 && fileDup > 0
+            ? 'Все анкеты из файла уже были добавлены ранее'
+            : undefined,
+      });
+    } catch {
+      failedFiles++;
+      details.push({
+        fileName,
+        status: 'error',
+        added: 0,
+        duplicates: 0,
+        message: 'Ошибка чтения файла',
+      });
+    }
+  }
+
+  return {
+    records,
+    summary: {
+      totalFiles: files.length,
+      addedRecords,
+      duplicateRecords,
+      failedFiles,
+      details,
+    },
+  };
+}

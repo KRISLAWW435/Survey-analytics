@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Manrope", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-kiber-teal: #06b8be;
+  --color-kiber-teal-dark: #04868c;
+  --color-kiber-teal-soft: #e8f8f9;
+  --color-kiber-slate: #195467;
+  --color-kiber-ink: #26313b;
+  --color-kiber-ink-soft: #4a5968;
+  --color-kiber-muted: #6c7d8c;
+  --color-kiber-amber: #f4c914;
+  --color-kiber-amber-dark: #b38b00;
+  --color-kiber-coral: #b23a48;
+  --color-kiber-coral-bright: #dc2626;
+  --color-kiber-mint: #059669;
+
+  --color-canvas: #f4f7f9;
+  --color-surface: #ffffff;
+  --color-surface-subtle: #f8fafb;
+  --color-line: #e2e8ee;
+  --color-line-strong: #cbd5df;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--color-canvas);
+    color: var(--color-kiber-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button,
+  select,
+  input,
+  textarea {
+    font-family: inherit;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Smooth scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5df;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #9fb0c0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

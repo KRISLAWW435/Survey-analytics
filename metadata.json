@@ -1,0 +1,6 @@
+{
+  "name": "KIBERone — Аналитика опросов",
+  "description": "Статическое приложение для пакетной загрузки, распределения по локациям Монгора и Победа и анализа анкет обратной связи родителей KIBERone с сохранением в браузере.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

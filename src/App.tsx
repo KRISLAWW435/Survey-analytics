@@ -1,0 +1,875 @@
+import { Trash2, Upload } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AiPromptsView } from './components/AiPromptsView';
+import { ChartsView } from './components/ChartsView';
+import { CommentsView } from './components/CommentsView';
+import { EmptyState } from './components/EmptyState';
+import { GroupModal } from './components/GroupModal';
+import { GroupsView } from './components/GroupsView';
+import { ImportResultBanner } from './components/ImportResultBanner';
+import { OverviewView } from './components/OverviewView';
+import { ParentsView } from './components/ParentsView';
+import { PlanView } from './components/PlanView';
+import { ProblemsView } from './components/ProblemsView';
+import { QuickUploadModal } from './components/QuickUploadModal';
+import { MobileNav, Sidebar } from './components/Sidebar';
+import { SurveyModal } from './components/SurveyModal';
+import { LOCATIONS, LOCATION_MAP, TAB_TITLES } from './constants';
+import { computeAnalytics, filterSurveys } from './lib/analytics';
+import { parseSurveyFiles } from './lib/parser';
+import {
+  buildCsvExport,
+  buildJsonBackup,
+  downloadTextFile,
+  loadDatabase,
+  parseJsonBackup,
+  saveDatabase,
+} from './lib/storage';
+import type {
+  AgeBucket,
+  FilterState,
+  GroupRecord,
+  ImportSummary,
+  LocationId,
+  PrivacyFilter,
+  SurveyRecord,
+  TabId,
+} from './types';
+
+function makeGroupId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `grp_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+}
+
+export default function App() {
+  const [ready, setReady] = useState(false);
+  const [storageEngine, setStorageEngine] = useState<'indexeddb' | 'localstorage'>('indexeddb');
+  const [groups, setGroups] = useState<GroupRecord[]>([]);
+  const [surveys, setSurveys] = useState<SurveyRecord[]>([]);
+  const [planChecks, setPlanChecks] = useState<Record<string, Record<string, boolean>>>({});
+
+  const [activeTab, setActiveTab] = useState<TabId>('overview');
+  const [filters, setFilters] = useState<FilterState>({
+    location: 'ALL',
+    groupId: 'ALL',
+    age: 'ALL',
+    privacy: 'ALL',
+  });
+
+  const [groupModal, setGroupModal] = useState<{
+    mode: 'create' | 'edit';
+    location: LocationId;
+    group?: GroupRecord;
+  } | null>(null);
+  const [showQuickUpload, setShowQuickUpload] = useState(false);
+  const [importSummary, setImportSummary] = useState<ImportSummary | null>(null);
+  const [expandedParentId, setExpandedParentId] = useState<string | null>(null);
+  const [previewSurveyId, setPreviewSurveyId] = useState<string | null>(null);
+  const [confirmQuickDeleteGroupId, setConfirmQuickDeleteGroupId] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const toastTimerRef = useRef<number | null>(null);
+  const backupInputRef = useRef<HTMLInputElement>(null);
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
+  }, []);
+
+  // Load persisted browser data on boot (no demo files)
+  useEffect(() => {
+    let active = true;
+    loadDatabase()
+      .then((db) => {
+        if (!active) return;
+        setGroups(db.groups);
+        setSurveys(db.surveys);
+        setPlanChecks(db.planChecks);
+        setStorageEngine(db.engine);
+        setReady(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setReady(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const persistAll = useCallback(
+    async (
+      nextGroups: GroupRecord[],
+      nextSurveys: SurveyRecord[],
+      nextChecks: Record<string, Record<string, boolean>>
+    ) => {
+      setGroups(nextGroups);
+      setSurveys(nextSurveys);
+      setPlanChecks(nextChecks);
+      try {
+        const engine = await saveDatabase(nextGroups, nextSurveys, nextChecks);
+        setStorageEngine(engine);
+      } catch {
+        showToast('Не удалось сохранить данные в браузере (проверьте свободное место)');
+      }
+    },
+    [showToast]
+  );
+
+  // Filter options for group dropdown
+  const availableGroups = useMemo(() => {
+    if (filters.location === 'ALL') return groups;
+    return groups.filter((g) => g.location === filters.location);
+  }, [groups, filters.location]);
+
+  // Keep groupId valid when location changes
+  const effectiveFilters = useMemo<FilterState>(() => {
+    if (
+      filters.groupId !== 'ALL' &&
+      filters.groupId !== 'UNASSIGNED' &&
+      !availableGroups.some((g) => g.id === filters.groupId)
+    ) {
+      return { ...filters, groupId: 'ALL' };
+    }
+    return filters;
+  }, [filters, availableGroups]);
+
+  const filteredSurveys = useMemo(
+    () => filterSurveys(surveys, effectiveFilters),
+    [surveys, effectiveFilters]
+  );
+
+  const scopeKey = `${effectiveFilters.location}__${effectiveFilters.groupId}`;
+  const currentChecks = planChecks[scopeKey] || {};
+
+  const scopeLabel = useMemo(() => {
+    const locName =
+      effectiveFilters.location === 'ALL'
+        ? 'Все локации (Монгора и Победа)'
+        : LOCATION_MAP[effectiveFilters.location].name;
+    if (effectiveFilters.groupId === 'ALL') return locName;
+    if (effectiveFilters.groupId === 'UNASSIGNED') return `${locName} · Без группы`;
+    const g = groups.find((x) => x.id === effectiveFilters.groupId);
+    return g ? `${LOCATION_MAP[g.location].name} · ${g.name}` : locName;
+  }, [effectiveFilters, groups]);
+
+  const ageLabel =
+    effectiveFilters.age === 'ALL' ? 'все возрасты' : `${effectiveFilters.age} лет`;
+
+  const analytics = useMemo(
+    () => computeAnalytics(filteredSurveys, scopeLabel, ageLabel, groups),
+    [filteredSurveys, scopeLabel, ageLabel, groups]
+  );
+
+  // Plan progress count
+  const planProgress = useMemo(() => {
+    let total = 0;
+    let done = 0;
+    analytics.plans.forEach((p) => {
+      p.steps.forEach((_, idx) => {
+        total++;
+        if (currentChecks[`${p.id}_${idx}`]) done++;
+      });
+    });
+    return { done, total };
+  }, [analytics.plans, currentChecks]);
+
+  // Batch upload helper
+  const importFilesInto = useCallback(
+    async (
+      files: FileList | File[],
+      location: LocationId,
+      groupId: string | null,
+      groupsSnapshot?: GroupRecord[]
+    ) => {
+      const targetGroups = groupsSnapshot ?? groups;
+      const existingFp = new Set(surveys.map((s) => s.fingerprint));
+      const { records, summary } = await parseSurveyFiles(files, {
+        location,
+        groupId,
+        existingFingerprints: existingFp,
+        skipDuplicates: true,
+      });
+
+      setImportSummary(summary);
+
+      if (records.length > 0) {
+        // Also upgrade existing matching records if they were missing identity fields
+        const nextSurveys = [...surveys];
+        const toAdd: SurveyRecord[] = [];
+        let updatedCount = 0;
+        const contentKey = (r: SurveyRecord) =>
+          [r.timestamp, r.child_age, r.attitude, r.interests, r.barriers, r.comment, r.sourceFile]
+            .map((x) => String(x || '').trim().toLowerCase())
+            .join('|');
+
+        for (const rec of records) {
+          const ck = contentKey(rec);
+          const hasRecIdentity = Boolean(rec.child_name || rec.parent_name || rec.parent_contact);
+          const matchIdx = nextSurveys.findIndex(
+            (ex) => contentKey(ex) === ck && !(ex.child_name || ex.parent_name || ex.parent_contact)
+          );
+          if (hasRecIdentity && matchIdx !== -1) {
+            nextSurveys[matchIdx] = {
+              ...nextSurveys[matchIdx],
+              child_name: rec.child_name,
+              parent_name: rec.parent_name,
+              parent_contact: rec.parent_contact,
+              fingerprint: rec.fingerprint,
+            };
+            updatedCount++;
+          } else {
+            toAdd.push(rec);
+          }
+        }
+
+        const merged = [...toAdd, ...nextSurveys];
+        await persistAll(targetGroups, merged, planChecks);
+        if (updatedCount > 0 && toAdd.length === 0) {
+          showToast(`Обновлены имена в анкетах: ${updatedCount}`);
+        } else if (updatedCount > 0) {
+          showToast(`Добавлено: ${toAdd.length}, обновлено имён: ${updatedCount}`);
+        } else {
+          showToast(`Добавлено анкет: ${toAdd.length}`);
+        }
+      } else if (summary.duplicateRecords > 0 && summary.failedFiles === 0) {
+        showToast('Все анкеты из выбранных файлов уже загружены ранее');
+      } else if (summary.failedFiles > 0) {
+        showToast('Не удалось распознать выбранные файлы');
+      }
+    },
+    [groups, surveys, planChecks, persistAll, showToast]
+  );
+
+  const handleSaveGroupModal = async (payload: {
+    name: string;
+    location: LocationId;
+    note: string;
+    files: File[];
+  }) => {
+    if (groupModal?.mode === 'edit' && groupModal.group) {
+      const oldGroup = groupModal.group;
+      const updatedGroup: GroupRecord = {
+        ...oldGroup,
+        name: payload.name,
+        location: payload.location,
+        note: payload.note,
+      };
+      const nextGroups = groups.map((g) => (g.id === oldGroup.id ? updatedGroup : g));
+      // Sync location for surveys attached to this group
+      const nextSurveys = surveys.map((s) =>
+        s.groupId === oldGroup.id ? { ...s, location: payload.location } : s
+      );
+      await persistAll(nextGroups, nextSurveys, planChecks);
+
+      if (payload.files.length > 0) {
+        const existingFp = new Set(nextSurveys.map((s) => s.fingerprint));
+        const { records, summary } = await parseSurveyFiles(payload.files, {
+          location: payload.location,
+          groupId: oldGroup.id,
+          existingFingerprints: existingFp,
+          skipDuplicates: true,
+        });
+        setImportSummary(summary);
+        if (records.length > 0) {
+          await persistAll(nextGroups, [...records, ...nextSurveys], planChecks);
+          showToast(`Группа обновлена · добавлено анкет: ${records.length}`);
+        } else {
+          showToast('Группа обновлена');
+        }
+      } else {
+        showToast('Группа обновлена');
+      }
+      return;
+    }
+
+    // Create new group
+    const newGroup: GroupRecord = {
+      id: makeGroupId(),
+      name: payload.name,
+      location: payload.location,
+      note: payload.note,
+      createdAt: new Date().toISOString(),
+    };
+    const nextGroups = [...groups, newGroup];
+
+    if (payload.files.length > 0) {
+      await importFilesInto(payload.files, payload.location, newGroup.id, nextGroups);
+    } else {
+      await persistAll(nextGroups, surveys, planChecks);
+      showToast(`Группа «${newGroup.name}» создана`);
+    }
+  };
+
+  const handleDeleteGroup = async (groupId: string, deleteSurveys: boolean) => {
+    const nextGroups = groups.filter((g) => g.id !== groupId);
+    const nextSurveys = deleteSurveys
+      ? surveys.filter((s) => s.groupId !== groupId)
+      : surveys.map((s) => (s.groupId === groupId ? { ...s, groupId: null } : s));
+    await persistAll(nextGroups, nextSurveys, planChecks);
+    if (filters.groupId === groupId) {
+      setFilters((prev) => ({ ...prev, groupId: 'ALL' }));
+    }
+    showToast(deleteSurveys ? 'Группа и её анкеты удалены' : 'Группа удалена, анкеты сохранены');
+  };
+
+  const handleDeleteGroupsBulk = async (groupIds: string[], deleteSurveys: boolean) => {
+    const idSet = new Set(groupIds);
+    const nextGroups = groups.filter((g) => !idSet.has(g.id));
+    const nextSurveys = deleteSurveys
+      ? surveys.filter((s) => !s.groupId || !idSet.has(s.groupId))
+      : surveys.map((s) => (s.groupId && idSet.has(s.groupId) ? { ...s, groupId: null } : s));
+    await persistAll(nextGroups, nextSurveys, planChecks);
+    if (filters.groupId !== 'ALL' && filters.groupId !== 'UNASSIGNED' && idSet.has(filters.groupId)) {
+      setFilters((prev) => ({ ...prev, groupId: 'ALL' }));
+    }
+    setConfirmQuickDeleteGroupId(null);
+    showToast(
+      deleteSurveys
+        ? `Удалено групп: ${groupIds.length} (вместе с анкетами)`
+        : `Удалено групп: ${groupIds.length} (анкеты сохранены)`
+    );
+  };
+
+  const handleDeleteFileFromGroup = async (
+    groupId: string | null,
+    location: LocationId,
+    fileName: string
+  ) => {
+    const nextSurveys = surveys.filter(
+      (s) => !(s.location === location && s.groupId === groupId && s.sourceFile === fileName)
+    );
+    const removed = surveys.length - nextSurveys.length;
+    await persistAll(groups, nextSurveys, planChecks);
+    showToast(`Удалён файл «${fileName}» (${removed} анкет)`);
+  };
+
+  const handleMoveSurvey = async (
+    surveyId: string,
+    location: LocationId,
+    groupId: string | null
+  ) => {
+    const nextSurveys = surveys.map((s) =>
+      s.id === surveyId ? { ...s, location, groupId } : s
+    );
+    await persistAll(groups, nextSurveys, planChecks);
+    showToast('Анкета перенесена');
+  };
+
+  const handleUpdateSurveyIdentity = async (
+    surveyId: string,
+    patch: { child_name: string; parent_name: string; parent_contact: string }
+  ) => {
+    const nextSurveys = surveys.map((s) =>
+      s.id === surveyId ? { ...s, ...patch } : s
+    );
+    await persistAll(groups, nextSurveys, planChecks);
+    showToast('Данные анкеты сохранены');
+  };
+
+  const handleDeleteSurvey = async (surveyId: string) => {
+    const nextSurveys = surveys.filter((s) => s.id !== surveyId);
+    await persistAll(groups, nextSurveys, planChecks);
+    showToast('Анкета удалена');
+  };
+
+  const handleTogglePlanStep = async (stepKey: string, checked: boolean) => {
+    const nextScopeChecks = { ...(planChecks[scopeKey] || {}), [stepKey]: checked };
+    const nextChecks = { ...planChecks, [scopeKey]: nextScopeChecks };
+    await persistAll(groups, surveys, nextChecks);
+  };
+
+  const handleExportJson = () => {
+    const content = buildJsonBackup(groups, surveys, planChecks);
+    const dateStr = new Date().toISOString().slice(0, 10);
+    downloadTextFile(
+      `kiberone-backup-${dateStr}.json`,
+      content,
+      'application/json;charset=utf-8'
+    );
+    showToast('Резервная копия JSON сохранена');
+  };
+
+  const handleImportJsonFile = async (file: File, mode: 'merge' | 'replace') => {
+    try {
+      const text = await file.text();
+      const backup = parseJsonBackup(text);
+
+      if (mode === 'replace') {
+        await persistAll(backup.groups, backup.surveys, backup.planChecks);
+        setFilters({ location: 'ALL', groupId: 'ALL', age: 'ALL', privacy: 'ALL' });
+        showToast(
+          `База восстановлена: ${backup.groups.length} групп, ${backup.surveys.length} анкет`
+        );
+        return;
+      }
+
+      // Merge mode
+      const groupById = new Map(groups.map((g) => [g.id, g]));
+      let addedGroups = 0;
+      backup.groups.forEach((g) => {
+        if (!groupById.has(g.id)) {
+          groupById.set(g.id, g);
+          addedGroups++;
+        }
+      });
+
+      const seenFp = new Set(surveys.map((s) => s.fingerprint));
+      const newSurveys: SurveyRecord[] = [];
+      backup.surveys.forEach((s) => {
+        if (!seenFp.has(s.fingerprint)) {
+          seenFp.add(s.fingerprint);
+          newSurveys.push(s);
+        }
+      });
+
+      const nextChecks = { ...planChecks, ...backup.planChecks };
+      await persistAll(Array.from(groupById.values()), [...newSurveys, ...surveys], nextChecks);
+      showToast(`Объединено: +${addedGroups} групп, +${newSurveys.length} анкет`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Ошибка чтения JSON-файла');
+    }
+  };
+
+  const handleExportCsv = (scope: 'all' | 'filtered') => {
+    const target = scope === 'all' ? surveys : filteredSurveys;
+    if (!target.length) {
+      showToast('Нет анкет для экспорта');
+      return;
+    }
+    const csv = buildCsvExport(target, groups);
+    const dateStr = new Date().toISOString().slice(0, 10);
+    downloadTextFile(
+      `kiberone-surveys-${scope}-${dateStr}.csv`,
+      csv,
+      'text/csv;charset=utf-8'
+    );
+    showToast(`Экспортировано анкет: ${target.length}`);
+  };
+
+  const handleClearAll = async () => {
+    await persistAll([], [], {});
+    setFilters({ location: 'ALL', groupId: 'ALL', age: 'ALL', privacy: 'ALL' });
+    setImportSummary(null);
+    showToast('Локальное хранилище очищено');
+  };
+
+  const handleCopyText = (text: string) => {
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard
+        .writeText(text)
+        .then(() => showToast('Обезличенный запрос скопирован'))
+        .catch(() => showToast('Не удалось скопировать текст'));
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast('Обезличенный запрос скопирован');
+      } catch {
+        showToast('Не удалось скопировать текст');
+      }
+      document.body.removeChild(ta);
+    }
+  };
+
+  const headerMeta = TAB_TITLES[activeTab] || TAB_TITLES.overview;
+  const hasAnyData = surveys.length > 0;
+  const showEmptyForAnalytics = !hasAnyData && activeTab !== 'groups';
+
+  return (
+    <div className="min-h-screen flex bg-canvas text-kiber-ink">
+      <Sidebar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        riskCount={analytics.urgentRows.length || analytics.riskRows.length}
+        commentsCount={analytics.notes.length}
+        parentsCount={surveys.length}
+        groupsCount={groups.length}
+        planDone={planProgress.done}
+        planTotal={planProgress.total}
+      />
+
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Clean single-row top bar */}
+        <header className="sticky top-0 z-20 bg-white/95 backdrop-blur border-b border-line px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="text-[17px] sm:text-lg font-extrabold tracking-tight text-kiber-ink truncate">
+              {headerMeta.title}
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowQuickUpload(true)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-kiber-teal-dark hover:bg-[#036d72] text-white text-xs sm:text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              <Upload className="w-4 h-4" />
+              <span>Загрузить файлы</span>
+            </button>
+          </div>
+        </header>
+
+        <MobileNav activeTab={activeTab} onSelectTab={setActiveTab} />
+
+        {/* Main Workspace */}
+        <main className="flex-1 px-4 sm:px-6 py-5 sm:py-6 max-w-[1280px] w-full mx-auto space-y-5">
+          {/* Hidden backup file input for empty state */}
+          <input
+            ref={backupInputRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) handleImportJsonFile(file, 'replace');
+              e.target.value = '';
+            }}
+          />
+
+          {/* Contextual Workspace Filter Toolbar */}
+          {activeTab !== 'groups' && hasAnyData && (
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-1">
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Location segmented control */}
+                <div className="flex items-center gap-0.5 p-1 bg-white border border-line rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setFilters((p) => ({ ...p, location: 'ALL', groupId: 'ALL' }))}
+                    className={`px-3 py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-colors ${
+                      effectiveFilters.location === 'ALL'
+                        ? 'bg-kiber-ink text-white'
+                        : 'text-kiber-muted hover:text-kiber-ink'
+                    }`}
+                  >
+                    Все локации
+                  </button>
+                  {LOCATIONS.map((loc) => (
+                    <button
+                      key={loc.id}
+                      type="button"
+                      onClick={() =>
+                        setFilters((p) => ({ ...p, location: loc.id, groupId: 'ALL' }))
+                      }
+                      className={`px-3 py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-colors ${
+                        effectiveFilters.location === loc.id
+                          ? 'bg-kiber-ink text-white'
+                          : 'text-kiber-muted hover:text-kiber-ink'
+                      }`}
+                    >
+                      {loc.name}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Group selector */}
+                <select
+                  value={effectiveFilters.groupId}
+                  onChange={(e) => {
+                    setFilters((p) => ({ ...p, groupId: e.target.value }));
+                    setConfirmQuickDeleteGroupId(null);
+                  }}
+                  aria-label="Фильтр по группе"
+                  className="px-3 py-1.5 rounded-lg border border-line bg-white text-xs font-semibold text-kiber-ink max-w-[220px]"
+                >
+                  <option value="ALL">Все группы</option>
+                  {availableGroups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {effectiveFilters.location === 'ALL'
+                        ? `${LOCATION_MAP[g.location].name} · ${g.name}`
+                        : g.name}
+                    </option>
+                  ))}
+                  <option value="UNASSIGNED">Без группы</option>
+                </select>
+
+                {/* Quick delete button for currently selected group */}
+                {effectiveFilters.groupId !== 'ALL' &&
+                  effectiveFilters.groupId !== 'UNASSIGNED' &&
+                  (() => {
+                    const gid = effectiveFilters.groupId;
+                    const gCount = surveys.filter((s) => s.groupId === gid).length;
+                    if (confirmQuickDeleteGroupId === gid) {
+                      return (
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#fdf2f3] border border-[#f5d0d4] text-xs">
+                          <span className="text-kiber-coral font-semibold whitespace-nowrap">
+                            Удалить ({gCount}):
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleDeleteGroup(gid, false);
+                              setConfirmQuickDeleteGroupId(null);
+                            }}
+                            className="px-2 py-0.5 rounded bg-white border border-line text-kiber-ink font-semibold whitespace-nowrap"
+                          >
+                            Без анкет
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleDeleteGroup(gid, true);
+                              setConfirmQuickDeleteGroupId(null);
+                            }}
+                            className="px-2 py-0.5 rounded bg-kiber-coral text-white font-semibold whitespace-nowrap"
+                          >
+                            С анкетами
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmQuickDeleteGroupId(null)}
+                            className="px-1 text-kiber-ink-soft"
+                          >
+                            Отмена
+                          </button>
+                        </div>
+                      );
+                    }
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (gCount === 0) {
+                            handleDeleteGroup(gid, true);
+                          } else {
+                            setConfirmQuickDeleteGroupId(gid);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-line bg-white hover:bg-[#fdf2f3] hover:border-[#f5d0d4] hover:text-kiber-coral text-xs font-semibold text-kiber-ink-soft transition-colors whitespace-nowrap"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Удалить группу
+                      </button>
+                    );
+                  })()}
+
+                {/* Age filter */}
+                <select
+                  value={effectiveFilters.age}
+                  onChange={(e) =>
+                    setFilters((p) => ({ ...p, age: e.target.value as AgeBucket }))
+                  }
+                  aria-label="Возраст"
+                  className="px-3 py-1.5 rounded-lg border border-line bg-white text-xs font-semibold text-kiber-ink"
+                >
+                  <option value="ALL">Все возрасты</option>
+                  <option value="6-8">6–8 лет</option>
+                  <option value="9-11">9–11 лет</option>
+                  <option value="12-14">12–14 лет</option>
+                  <option value="15+">15+ лет</option>
+                </select>
+
+                {/* Privacy filter */}
+                <select
+                  value={effectiveFilters.privacy}
+                  onChange={(e) =>
+                    setFilters((p) => ({ ...p, privacy: e.target.value as PrivacyFilter }))
+                  }
+                  aria-label="Тип анкеты"
+                  className="px-3 py-1.5 rounded-lg border border-line bg-white text-xs font-semibold text-kiber-ink"
+                >
+                  <option value="ALL">Все анкеты</option>
+                  <option value="ANON">Анонимные</option>
+                  <option value="NAMED">Не анонимные</option>
+                </select>
+              </div>
+
+              <div className="text-xs text-kiber-muted font-mono tabular-nums whitespace-nowrap">
+                {scopeLabel} · {filteredSurveys.length} анкет
+              </div>
+            </div>
+          )}
+
+          {/* Import result notification */}
+          {importSummary && (
+            <ImportResultBanner
+              summary={importSummary}
+              onDismiss={() => setImportSummary(null)}
+            />
+          )}
+
+          {/* Loading state */}
+          {!ready ? (
+            <div className="space-y-4 animate-pulse">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} className="h-28 bg-white border border-line rounded-xl" />
+                ))}
+              </div>
+              <div className="h-64 bg-white border border-line rounded-xl" />
+            </div>
+          ) : showEmptyForAnalytics ? (
+            <div className="py-6">
+              <EmptyState
+                title="Пока нет загруженных анкет"
+                description="Создайте первую группу для локации «Монгора» или «Победа» и добавьте файлы опросов родителей (.doc, .txt или .csv). Все данные сохраняются локально в вашем браузере."
+                onCreateGroup={(loc) =>
+                  setGroupModal({ mode: 'create', location: loc || 'mongora' })
+                }
+                onQuickUpload={() => setShowQuickUpload(true)}
+                onImportBackup={() => backupInputRef.current?.click()}
+              />
+            </div>
+          ) : (
+            <>
+              {activeTab === 'overview' && (
+                <OverviewView
+                  analytics={analytics}
+                  surveys={filteredSurveys}
+                  allSurveys={surveys}
+                  groups={groups}
+                  activeLocation={effectiveFilters.location}
+                  onSelectLocation={(loc) =>
+                    setFilters((p) => ({ ...p, location: loc, groupId: 'ALL' }))
+                  }
+                  onNavigate={setActiveTab}
+                  onOpenParent={(id) => {
+                    setExpandedParentId(id);
+                    setActiveTab('parents');
+                  }}
+                />
+              )}
+
+              {activeTab === 'groups' && (
+                <GroupsView
+                  groups={groups}
+                  surveys={surveys}
+                  storageEngine={storageEngine}
+                  onCreateGroup={(loc) => setGroupModal({ mode: 'create', location: loc })}
+                  onEditGroup={(group) =>
+                    setGroupModal({ mode: 'edit', location: group.location, group })
+                  }
+                  onDeleteGroup={handleDeleteGroup}
+                  onDeleteGroupsBulk={handleDeleteGroupsBulk}
+                  onUploadToTarget={(files, loc, grpId) => importFilesInto(files, loc, grpId)}
+                  onDeleteFileFromGroup={handleDeleteFileFromGroup}
+                  onSelectGroupAndOpen={(loc, grpId, tab) => {
+                    setFilters((p) => ({ ...p, location: loc, groupId: grpId }));
+                    setActiveTab(tab);
+                  }}
+                  onExportJson={handleExportJson}
+                  onImportJson={handleImportJsonFile}
+                  onExportCsv={handleExportCsv}
+                  onClearAll={handleClearAll}
+                />
+              )}
+
+              {activeTab === 'parents' && (
+                <ParentsView
+                  surveys={filteredSurveys}
+                  groups={groups}
+                  initialExpandedId={expandedParentId}
+                  onClearInitialExpanded={() => setExpandedParentId(null)}
+                  onMoveSurvey={handleMoveSurvey}
+                  onUpdateIdentity={handleUpdateSurveyIdentity}
+                  onDeleteSurvey={handleDeleteSurvey}
+                />
+              )}
+
+              {activeTab === 'problems' && (
+                <ProblemsView
+                  analytics={analytics}
+                  onOpenParent={(id) => setPreviewSurveyId(id)}
+                />
+              )}
+
+              {activeTab === 'comments' && (
+                <CommentsView
+                  surveys={filteredSurveys}
+                  groups={groups}
+                  onOpenParent={(id) => {
+                    setExpandedParentId(id);
+                    setActiveTab('parents');
+                  }}
+                />
+              )}
+
+              {activeTab === 'plan' && (
+                <PlanView
+                  plans={analytics.plans}
+                  checks={currentChecks}
+                  scopeLabel={scopeLabel}
+                  onToggleStep={handleTogglePlanStep}
+                />
+              )}
+
+              {activeTab === 'charts' && (
+                <ChartsView analytics={analytics} allSurveys={surveys} groups={groups} />
+              )}
+
+              {activeTab === 'ai' && (
+                <AiPromptsView prompts={analytics.prompts} onCopy={handleCopyText} />
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Group Create/Edit Modal */}
+      {groupModal && (
+        <GroupModal
+          mode={groupModal.mode}
+          initialGroup={groupModal.group}
+          defaultLocation={groupModal.location}
+          onClose={() => setGroupModal(null)}
+          onSave={handleSaveGroupModal}
+        />
+      )}
+
+      {/* Quick Multi-File Upload Modal */}
+      {showQuickUpload && (
+        <QuickUploadModal
+          groups={groups}
+          defaultLocation={
+            effectiveFilters.location === 'ALL' ? 'mongora' : effectiveFilters.location
+          }
+          defaultGroupId={
+            effectiveFilters.groupId !== 'ALL' && effectiveFilters.groupId !== 'UNASSIGNED'
+              ? effectiveFilters.groupId
+              : null
+          }
+          onClose={() => setShowQuickUpload(false)}
+          onUpload={(files, loc, grpId) => importFilesInto(files, loc, grpId)}
+          onRequestCreateGroup={(loc) => setGroupModal({ mode: 'create', location: loc })}
+        />
+      )}
+
+      {/* Survey Preview Popup Modal */}
+      {previewSurveyId &&
+        (() => {
+          const found = surveys.find((s) => s.id === previewSurveyId);
+          if (!found) return null;
+          return (
+            <SurveyModal
+              survey={found}
+              groups={groups}
+              onClose={() => setPreviewSurveyId(null)}
+              onOpenInParentsTab={(id) => {
+                setExpandedParentId(id);
+                setActiveTab('parents');
+              }}
+            />
+          );
+        })()}
+
+      {/* Toast Notification */}
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 bg-kiber-ink text-white text-[13px] font-semibold px-4 py-2.5 rounded-lg shadow-lg whitespace-nowrap"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
