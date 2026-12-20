@@ -8,6 +8,69 @@ const CONTENT_WIDTH_MM = A4_WIDTH_MM - MARGIN_MM * 2;
 const CONTENT_HEIGHT_MM = A4_HEIGHT_MM - MARGIN_MM * 2;
 const SECTION_GAP_MM = 5;
 
+let cachedFontEmbedCSS: string | null = null;
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function getSafeFontEmbedCSS(): Promise<string> {
+  if (cachedFontEmbedCSS !== null) return cachedFontEmbedCSS;
+
+  const fontLinks = Array.from(
+    document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href*="fonts.googleapis.com"]')
+  );
+  if (fontLinks.length === 0) {
+    cachedFontEmbedCSS = '';
+    return cachedFontEmbedCSS;
+  }
+
+  const embeddedBlocks: string[] = [];
+
+  for (const link of fontLinks) {
+    try {
+      const res = await fetch(link.href, { mode: 'cors', credentials: 'omit' });
+      if (!res.ok) continue;
+      const css = await res.text();
+      const blocks = css.match(/(?:\/\*[^*]*\*\/\s*)?@font-face\s*\{[^}]+\}/g) || [];
+      const relevantBlocks = blocks.filter((block) => {
+        const subsetMatch = block.match(/\/\*\s*([^*]+?)\s*\*\//);
+        if (!subsetMatch) return true;
+        const subset = subsetMatch[1].toLowerCase();
+        return subset.includes('cyrillic') || subset.includes('latin');
+      });
+
+      const resolved = await Promise.all(
+        relevantBlocks.map(async (block) => {
+          const urlMatch = block.match(/url\(["']?([^"')]+)["']?\)/);
+          if (!urlMatch) return '';
+          try {
+            const fontRes = await fetch(urlMatch[1], { mode: 'cors', credentials: 'omit' });
+            if (!fontRes.ok) return '';
+            const dataUrl = await blobToDataUrl(await fontRes.blob());
+            if (!dataUrl) return '';
+            return block.replace(urlMatch[0], `url("${dataUrl}")`);
+          } catch {
+            return '';
+          }
+        })
+      );
+
+      embeddedBlocks.push(...resolved.filter(Boolean));
+    } catch {
+      // Offline or blocked network: fall back cleanly to system fonts without SecurityError
+    }
+  }
+
+  cachedFontEmbedCSS = embeddedBlocks.join('\n');
+  return cachedFontEmbedCSS;
+}
+
 function addCanvasSliceToPdf(
   pdf: jsPDF,
   canvas: HTMLCanvasElement,
@@ -151,6 +214,7 @@ export async function downloadReportPdf(container: HTMLElement, fileName: string
     const pxPerMm = (captureWidth * pixelRatio) / CONTENT_WIDTH_MM;
 
     let cursorY = 0;
+    const fontEmbedCSS = await getSafeFontEmbedCSS();
 
     for (const block of targets) {
       // Wrap block in a white container so margins/borders don't clip
@@ -164,6 +228,8 @@ export async function downloadReportPdf(container: HTMLElement, fileName: string
         },
         cacheBust: false,
         skipAutoScale: true,
+        skipFonts: true,
+        fontEmbedCSS,
       });
 
       const blockPxPerMm = canvas.width / CONTENT_WIDTH_MM || pxPerMm;

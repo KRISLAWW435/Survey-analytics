@@ -268,7 +268,7 @@ export function computeAnalytics(
   const namedCount = n - anonCount;
   const happyCount = rows.filter((r) => /удовольствием|охотно/i.test(r.attitude || '')).length;
   const resistCount = rows.filter((r) => /уговаривать|не хочет/i.test(r.attitude || '')).length;
-  const extraYesCount = rows.filter((r) => /^да,|^скорее да/i.test(r.extra_classes || '')).length;
+  const extraYesCount = rows.filter((r) => /^(да|скорее да)(?:[\s,.!;:—–-]|$)/i.test((r.extra_classes || '').trim())).length;
 
   const riskRows = rows.filter(hasRiskSurvey).sort((a, b) => Number(isUrgentSurvey(b)) - Number(isUrgentSurvey(a)));
   const urgentRows = riskRows.filter(isUrgentSurvey);

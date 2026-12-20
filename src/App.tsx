@@ -653,7 +653,7 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-line bg-white hover:bg-canvas text-kiber-ink text-xs sm:text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0"
               >
                 <FileDown className="w-4 h-4 text-kiber-ink-soft" />
-                <span className="hidden sm:inline">Сохранить PDF</span>
+                <span className="hidden sm:inline">Отчёт PDF</span>
               </button>
             )}
             <button
@@ -1102,13 +1102,11 @@ export default function App() {
       {/* PDF Report Export Modal */}
       {showPrintReport && (
         <PrintReportModal
-          analytics={analytics}
           allSurveys={surveys}
           groups={groups}
-          scopeLabel={scopeLabel}
+          initialLocation={filters.location}
           ageLabel={ageLabel}
           monthLabel={monthLabel}
-          checks={currentChecks}
           onClose={() => setShowPrintReport(false)}
         />
       )}
