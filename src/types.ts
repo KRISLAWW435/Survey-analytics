@@ -13,6 +13,7 @@ export type TabId =
 export type AgeBucket = 'ALL' | '6-8' | '9-11' | '12-14' | '15+';
 export type PrivacyFilter = 'ALL' | 'ANON' | 'NAMED';
 export type RiskFilter = 'ALL' | 'URGENT' | 'ISSUES' | 'CLEAN';
+export type ResolutionStatus = 'open' | 'in_progress' | 'resolved';
 
 export interface LocationInfo {
   id: LocationId;
@@ -61,6 +62,9 @@ export interface SurveyRecord extends SurveyDataFields {
   sourceFile: string;
   uploadedAt: string;
   fingerprint: string;
+  resolutionStatus?: ResolutionStatus;
+  adminNote?: string;
+  resolvedAt?: string;
 }
 
 export interface FilterState {
@@ -68,6 +72,7 @@ export interface FilterState {
   groupId: 'ALL' | 'UNASSIGNED' | string;
   age: AgeBucket;
   privacy: PrivacyFilter;
+  month: 'ALL' | string;
 }
 
 export interface FileImportDetail {

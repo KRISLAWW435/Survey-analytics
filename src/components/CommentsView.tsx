@@ -32,7 +32,7 @@ export function CommentsView({
 }: {
   surveys: SurveyRecord[];
   groups: GroupRecord[];
-  onOpenParent: (surveyId: string) => void;
+  onOpenParent: (surveyId: string, orderedIds: string[]) => void;
 }) {
   const [search, setSearch] = useState('');
   const groupMap = useMemo(() => new Map(groups.map((g) => [g.id, g])), [groups]);
@@ -127,8 +127,7 @@ export function CommentsView({
                       )}
                       <span>
                         · {LOCATION_MAP[r.location]?.name || r.location}
-                        {' · '}
-                        {group ? group.name : 'Без группы'}
+                        {group ? ` · ${group.name}` : ''}
                       </span>
                     </div>
                     <div className="flex items-center flex-wrap gap-x-3 gap-y-0.5 text-xs text-kiber-muted">
@@ -146,8 +145,13 @@ export function CommentsView({
 
                   <button
                     type="button"
-                    onClick={() => onOpenParent(r.id)}
-                    className="text-xs font-semibold text-kiber-teal-dark hover:underline whitespace-nowrap shrink-0"
+                    onClick={() =>
+                      onOpenParent(
+                        r.id,
+                        filtered.map((item) => item.survey.id)
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-lg border border-line bg-white hover:border-kiber-teal hover:bg-kiber-teal-soft/40 text-xs font-semibold text-kiber-teal-dark transition-colors whitespace-nowrap shrink-0"
                   >
                     Открыть анкету
                   </button>

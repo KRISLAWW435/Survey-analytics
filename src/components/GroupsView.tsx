@@ -320,7 +320,7 @@ export function GroupsView({
                             }}
                             type="file"
                             multiple
-                            accept=".doc,.txt,.csv,.html,.htm,application/msword,text/plain,text/csv"
+                            accept=".doc,.docx,.xlsx,.xls,.txt,.csv,.html,.htm,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/plain,text/csv"
                             className="hidden"
                             onChange={(e) => {
                               if (e.target.files?.length) {
@@ -481,7 +481,7 @@ export function GroupsView({
                           }}
                           type="file"
                           multiple
-                          accept=".doc,.txt,.csv,.html,.htm,application/msword,text/plain,text/csv"
+                          accept=".doc,.docx,.xlsx,.xls,.txt,.csv,.html,.htm,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/plain,text/csv"
                           className="hidden"
                           onChange={(e) => {
                             if (e.target.files?.length) {

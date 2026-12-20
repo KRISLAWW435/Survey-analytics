@@ -1,3 +1,5 @@
+import mammoth from 'mammoth';
+import * as XLSX from 'xlsx';
 import { EMPTY_SURVEY_FIELDS, normalizeHeaderKey, resolveFieldKey } from '../constants';
 import type {
   FileImportDetail,
@@ -347,6 +349,88 @@ async function readFileWithSmartEncoding(file: File): Promise<string> {
   return utf8Text;
 }
 
+async function parseDocxBuffer(buffer: ArrayBuffer): Promise<SurveyDataFields[]> {
+  try {
+    const result = await mammoth.convertToHtml({ arrayBuffer: buffer });
+    const html = result.value || '';
+    if (!html.trim()) return [];
+    const parsed = parseWordHtml(html);
+    if (parsed.length) return parsed;
+    const textResult = await mammoth.extractRawText({ arrayBuffer: buffer });
+    const one = parseTxtRecord(textResult.value || '');
+    return one ? [one] : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseSpreadsheetBuffer(buffer: ArrayBuffer): SurveyDataFields[] {
+  try {
+    const workbook = XLSX.read(buffer, { type: 'array', cellDates: false });
+    const allResults: SurveyDataFields[] = [];
+
+    for (const sheetName of workbook.SheetNames) {
+      const sheet = workbook.Sheets[sheetName];
+      if (!sheet) continue;
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
+      const nonEmptyRows = rows
+        .map((row) => (Array.isArray(row) ? row.map((c) => cleanCellValue(String(c ?? ''))) : []))
+        .filter((row) => row.some((c) => c !== ''));
+      if (!nonEmptyRows.length) continue;
+
+      // Check vertical key-value layout first (common for single-parent Excel forms)
+      const verticalRaw: Record<string, string> = {};
+      let verticalMatches = 0;
+      nonEmptyRows.forEach((cols) => {
+        if (cols.length < 2) return;
+        const k0 = resolveFieldKey(cols[0]);
+        if (k0) {
+          if (!Object.prototype.hasOwnProperty.call(verticalRaw, k0)) verticalMatches++;
+          if (cols[1] || !verticalRaw[k0]) verticalRaw[k0] = cols[1];
+          return;
+        }
+        if (cols.length >= 3) {
+          const k1 = resolveFieldKey(cols[1]);
+          if (k1) {
+            if (!Object.prototype.hasOwnProperty.call(verticalRaw, k1)) verticalMatches++;
+            if (cols[2] || !verticalRaw[k1]) verticalRaw[k1] = cols[2];
+          }
+        }
+      });
+
+      // Check horizontal spreadsheet layout (header row with >= 4 recognized fields + data rows)
+      let horizontalResults: SurveyDataFields[] = [];
+      for (let hIdx = 0; hIdx < Math.min(3, nonEmptyRows.length - 1); hIdx++) {
+        const headerCols = nonEmptyRows[hIdx];
+        const matchedHeaders = headerCols.filter((h) => resolveFieldKey(h)).length;
+        if (matchedHeaders >= 4) {
+          for (let rIdx = hIdx + 1; rIdx < nonEmptyRows.length; rIdx++) {
+            const cols = nonEmptyRows[rIdx];
+            const obj: Record<string, string> = {};
+            headerCols.forEach((h, i) => {
+              if (h) obj[h] = cols[i] ?? '';
+            });
+            const mapped = mapRawObjectToFields(obj);
+            if (mapped) horizontalResults.push(mapped);
+          }
+          break;
+        }
+      }
+
+      if (horizontalResults.length > 0) {
+        allResults.push(...horizontalResults);
+      } else if (verticalMatches >= 3) {
+        const mapped = mapRawObjectToFields(verticalRaw);
+        if (mapped) allResults.push(mapped);
+      }
+    }
+
+    return allResults;
+  } catch {
+    return [];
+  }
+}
+
 export async function parseSurveyFiles(
   fileList: FileList | File[],
   options: {
@@ -373,37 +457,72 @@ export async function parseSurveyFiles(
   for (const file of files) {
     const fileName = file.name;
     try {
-      const text = await readFileWithSmartEncoding(file);
-      if (!text.trim()) {
-        failedFiles++;
-        details.push({
-          fileName,
-          status: 'error',
-          added: 0,
-          duplicates: 0,
-          message: 'Пустой файл',
-        });
-        continue;
-      }
-
       const lower = fileName.toLowerCase();
       let parsed: SurveyDataFields[] = [];
 
-      if (lower.endsWith('.csv')) {
-        parsed = parseCsvRows(text);
-      } else if (lower.endsWith('.doc') || lower.endsWith('.html') || lower.endsWith('.htm') || text.includes('<table')) {
-        parsed = parseWordHtml(text);
-        if (!parsed.length) {
-          const one = parseTxtRecord(text);
-          if (one) parsed = [one];
+      if (lower.endsWith('.docx')) {
+        const buffer = await file.arrayBuffer();
+        if (!buffer.byteLength) {
+          failedFiles++;
+          details.push({
+            fileName,
+            status: 'error',
+            added: 0,
+            duplicates: 0,
+            message: 'Пустой файл',
+          });
+          continue;
         }
+        parsed = await parseDocxBuffer(buffer);
+      } else if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+        const buffer = await file.arrayBuffer();
+        if (!buffer.byteLength) {
+          failedFiles++;
+          details.push({
+            fileName,
+            status: 'error',
+            added: 0,
+            duplicates: 0,
+            message: 'Пустой файл',
+          });
+          continue;
+        }
+        parsed = parseSpreadsheetBuffer(buffer);
       } else {
-        const one = parseTxtRecord(text);
-        if (one) {
-          parsed = [one];
-        } else {
+        const text = await readFileWithSmartEncoding(file);
+        if (!text.trim()) {
+          failedFiles++;
+          details.push({
+            fileName,
+            status: 'error',
+            added: 0,
+            duplicates: 0,
+            message: 'Пустой файл',
+          });
+          continue;
+        }
+
+        if (lower.endsWith('.csv')) {
+          parsed = parseCsvRows(text);
+        } else if (
+          lower.endsWith('.doc') ||
+          lower.endsWith('.html') ||
+          lower.endsWith('.htm') ||
+          text.includes('<table')
+        ) {
           parsed = parseWordHtml(text);
-          if (!parsed.length) parsed = parseCsvRows(text);
+          if (!parsed.length) {
+            const one = parseTxtRecord(text);
+            if (one) parsed = [one];
+          }
+        } else {
+          const one = parseTxtRecord(text);
+          if (one) {
+            parsed = [one];
+          } else {
+            parsed = parseWordHtml(text);
+            if (!parsed.length) parsed = parseCsvRows(text);
+          }
         }
       }
 

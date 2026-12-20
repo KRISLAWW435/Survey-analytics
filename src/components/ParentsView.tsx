@@ -35,6 +35,7 @@ export function ParentsView({
   initialExpandedId,
   onClearInitialExpanded,
   onMoveSurvey,
+  onBulkMoveSurveys,
   onUpdateIdentity,
   onDeleteSurvey,
 }: {
@@ -43,6 +44,7 @@ export function ParentsView({
   initialExpandedId: string | null;
   onClearInitialExpanded: () => void;
   onMoveSurvey: (surveyId: string, location: LocationId, groupId: string | null) => void;
+  onBulkMoveSurveys: (surveyIds: string[], location: LocationId, groupId: string | null) => void;
   onUpdateIdentity: (
     surveyId: string,
     patch: { child_name: string; parent_name: string; parent_contact: string }
@@ -54,6 +56,9 @@ export function ParentsView({
   const [fileFilter, setFileFilter] = useState<string>('ALL');
   const [sortBy, setSortBy] = useState<SortOption>('newest');
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkLocation, setBulkLocation] = useState<LocationId>('mongora');
+  const [bulkGroupId, setBulkGroupId] = useState<string>('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [editingIdentityId, setEditingIdentityId] = useState<string | null>(null);
   const [identityDraft, setIdentityDraft] = useState({
@@ -140,6 +145,44 @@ export function ParentsView({
       return next;
     });
   };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const visibleSelectedCount = filteredList.filter((s) => selectedIds.has(s.id)).length;
+  const allVisibleSelected = filteredList.length > 0 && visibleSelectedCount === filteredList.length;
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        filteredList.forEach((s) => next.delete(s.id));
+        return next;
+      });
+    } else {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        filteredList.forEach((s) => next.add(s.id));
+        return next;
+      });
+    }
+  };
+
+  const bulkTargetGroups = useMemo(
+    () => groups.filter((g) => g.location === bulkLocation),
+    [groups, bulkLocation]
+  );
+
+  const selectedArray = useMemo(
+    () => filteredList.filter((s) => selectedIds.has(s.id)).map((s) => s.id),
+    [filteredList, selectedIds]
+  );
 
   const expandAllVisible = () => {
     setExpandedIds(new Set(filteredList.map((s) => s.id)));
@@ -245,6 +288,17 @@ export function ParentsView({
           </div>
 
           <div className="flex items-center gap-3 text-xs text-kiber-muted">
+            {filteredList.length > 0 && (
+              <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-kiber-ink select-none whitespace-nowrap">
+                <input
+                  type="checkbox"
+                  checked={allVisibleSelected}
+                  onChange={toggleSelectAllVisible}
+                  className="w-3.5 h-3.5 rounded border-line-strong accent-kiber-teal-dark"
+                />
+                <span>Выбрать все</span>
+              </label>
+            )}
             <span className="font-mono tabular-nums">
               Показано {filteredList.length} из {surveys.length}
             </span>
@@ -260,6 +314,63 @@ export function ParentsView({
           </div>
         </div>
       </div>
+
+      {/* Bulk move action bar */}
+      {selectedArray.length > 0 && (
+        <div className="sticky top-[72px] z-10 bg-kiber-ink text-white rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-md">
+          <div className="text-xs sm:text-[13px] font-semibold tabular-nums">
+            Выбрано анкет: <span className="font-mono">{selectedArray.length}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-white/75">Перенести в:</span>
+            <select
+              value={bulkLocation}
+              onChange={(e) => {
+                setBulkLocation(e.target.value as LocationId);
+                setBulkGroupId('');
+              }}
+              aria-label="Целевая локация"
+              className="px-2.5 py-1.5 rounded-lg bg-white text-kiber-ink font-semibold"
+            >
+              {LOCATIONS.map((loc) => (
+                <option key={loc.id} value={loc.id}>
+                  {loc.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={bulkGroupId}
+              onChange={(e) => setBulkGroupId(e.target.value)}
+              aria-label="Целевая группа"
+              className="px-2.5 py-1.5 rounded-lg bg-white text-kiber-ink font-semibold max-w-[200px]"
+            >
+              <option value="">Без группы</option>
+              {bulkTargetGroups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => {
+                onBulkMoveSurveys(selectedArray, bulkLocation, bulkGroupId || null);
+                setSelectedIds(new Set());
+              }}
+              className="px-3.5 py-1.5 rounded-lg bg-kiber-teal hover:bg-[#05a2a8] text-white font-bold transition-colors whitespace-nowrap"
+            >
+              Перенести ({selectedArray.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="px-2 py-1.5 text-white/75 hover:text-white font-medium whitespace-nowrap"
+            >
+              Снять
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Records List */}
       {filteredList.length === 0 ? (
@@ -288,16 +399,24 @@ export function ParentsView({
 
             return (
               <article key={r.id} className="transition-colors">
-                <button
-                  type="button"
-                  onClick={() => toggleExpand(r.id)}
-                  className="w-full text-left px-5 py-4 hover:bg-surface-subtle transition-colors flex items-start justify-between gap-4"
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-baseline flex-wrap gap-x-2.5 gap-y-0.5">
-                      <span className="text-[15px] font-bold text-kiber-ink">
-                        {named ? displayName : 'Анонимная анкета'}
-                      </span>
+                <div className="flex items-start gap-2 pl-4">
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.has(r.id)}
+                    onChange={() => toggleSelect(r.id)}
+                    aria-label={`Выбрать анкету ${named ? displayName : 'Анонимная анкета'}`}
+                    className="mt-5 w-4 h-4 rounded border-line-strong accent-kiber-teal-dark shrink-0 cursor-pointer"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => toggleExpand(r.id)}
+                    className="flex-1 min-w-0 text-left pr-5 pl-2 py-4 hover:bg-surface-subtle transition-colors flex items-start justify-between gap-4"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-baseline flex-wrap gap-x-2.5 gap-y-0.5">
+                        <span className="text-[15px] font-bold text-kiber-ink">
+                          {named ? displayName : 'Анонимная анкета'}
+                        </span>
                       {named && !hasChildName && (
                         <span className="text-xs text-kiber-muted">
                           {hasParentName ? 'родитель' : 'контакт'}
@@ -346,14 +465,15 @@ export function ParentsView({
                     </div>
                   </div>
 
-                  <span className="text-kiber-muted shrink-0 mt-1">
-                    {expanded ? (
-                      <ChevronUp className="w-4 h-4" />
-                    ) : (
-                      <ChevronDown className="w-4 h-4" />
-                    )}
-                  </span>
-                </button>
+                    <span className="text-kiber-muted shrink-0 mt-1">
+                      {expanded ? (
+                        <ChevronUp className="w-4 h-4" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" />
+                      )}
+                    </span>
+                  </button>
+                </div>
 
                 {expanded && (
                   <div className="px-5 pb-5 pt-2 bg-surface-subtle border-t border-line space-y-5">

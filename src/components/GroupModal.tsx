@@ -308,13 +308,13 @@ export function GroupModal({
                   Перетащите файлы или нажмите для выбора
                 </div>
                 <div className="text-xs text-kiber-muted mt-1 leading-relaxed">
-                  Поддерживаются .doc, .txt и .csv
+                  Поддерживаются .doc, .docx, .xlsx, .xls, .txt и .csv
                 </div>
                 <input
                   ref={inputRef}
                   type="file"
                   multiple
-                  accept=".doc,.txt,.csv,.html,.htm,application/msword,text/plain,text/csv"
+                  accept=".doc,.docx,.xlsx,.xls,.txt,.csv,.html,.htm,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/plain,text/csv"
                   className="hidden"
                   onChange={(e) => {
                     addFiles(e.target.files);

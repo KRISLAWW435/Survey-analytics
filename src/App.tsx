@@ -1,8 +1,9 @@
-import { Trash2, Upload } from 'lucide-react';
+import { Download, FileDown, Save, Trash2, Upload, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AiPromptsView } from './components/AiPromptsView';
 import { ChartsView } from './components/ChartsView';
 import { CommentsView } from './components/CommentsView';
+import { DataTransferModal } from './components/DataTransferModal';
 import { EmptyState } from './components/EmptyState';
 import { GroupModal } from './components/GroupModal';
 import { GroupsView } from './components/GroupsView';
@@ -10,20 +11,28 @@ import { ImportResultBanner } from './components/ImportResultBanner';
 import { OverviewView } from './components/OverviewView';
 import { ParentsView } from './components/ParentsView';
 import { PlanView } from './components/PlanView';
+import { PrintReportModal } from './components/PrintReportModal';
 import { ProblemsView } from './components/ProblemsView';
 import { QuickUploadModal } from './components/QuickUploadModal';
 import { MobileNav, Sidebar } from './components/Sidebar';
 import { SurveyModal } from './components/SurveyModal';
 import { LOCATIONS, LOCATION_MAP, TAB_TITLES } from './constants';
-import { computeAnalytics, filterSurveys } from './lib/analytics';
+import {
+  computeAnalytics,
+  filterSurveys,
+  formatMonthLabel,
+  getAvailableMonths,
+} from './lib/analytics';
 import { buildExistingIndex, buildFingerprint, parseSurveyFiles } from './lib/parser';
 import {
   buildCsvExport,
   buildJsonBackup,
   downloadTextFile,
   loadDatabase,
+  loadLastBackupAt,
   parseJsonBackup,
   saveDatabase,
+  saveLastBackupAt,
 } from './lib/storage';
 import type {
   AgeBucket,
@@ -32,6 +41,7 @@ import type {
   ImportSummary,
   LocationId,
   PrivacyFilter,
+  ResolutionStatus,
   SurveyRecord,
   TabId,
 } from './types';
@@ -61,6 +71,7 @@ export default function App() {
     groupId: 'ALL',
     age: 'ALL',
     privacy: 'ALL',
+    month: 'ALL',
   });
 
   const [groupModal, setGroupModal] = useState<{
@@ -74,9 +85,13 @@ export default function App() {
     groupId: string | null;
     files: File[];
   } | null>(null);
+  const [showPrintReport, setShowPrintReport] = useState(false);
+  const [showDataTransfer, setShowDataTransfer] = useState(false);
+  const [lastBackupAt, setLastBackupAt] = useState<string | null>(() => loadLastBackupAt());
+  const [backupReminderDismissed, setBackupReminderDismissed] = useState(false);
   const [importSummary, setImportSummary] = useState<ImportSummary | null>(null);
   const [expandedParentId, setExpandedParentId] = useState<string | null>(null);
-  const [previewSurveyId, setPreviewSurveyId] = useState<string | null>(null);
+  const [previewState, setPreviewState] = useState<{ id: string; orderedIds: string[] } | null>(null);
   const [confirmQuickDeleteGroupId, setConfirmQuickDeleteGroupId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -135,17 +150,26 @@ export default function App() {
     return groups.filter((g) => g.location === filters.location);
   }, [groups, filters.location]);
 
-  // Keep groupId valid when location changes
+  const availableMonths = useMemo(() => getAvailableMonths(surveys), [surveys]);
+
+  // Keep groupId and month valid when data/location changes
   const effectiveFilters = useMemo<FilterState>(() => {
+    let next = filters;
     if (
       filters.groupId !== 'ALL' &&
       filters.groupId !== 'UNASSIGNED' &&
       !availableGroups.some((g) => g.id === filters.groupId)
     ) {
-      return { ...filters, groupId: 'ALL' };
+      next = { ...next, groupId: 'ALL' };
     }
-    return filters;
-  }, [filters, availableGroups]);
+    if (
+      filters.month !== 'ALL' &&
+      !availableMonths.some((m) => m.key === filters.month)
+    ) {
+      next = { ...next, month: 'ALL' };
+    }
+    return next;
+  }, [filters, availableGroups, availableMonths]);
 
   const filteredSurveys = useMemo(
     () => filterSurveys(surveys, effectiveFilters),
@@ -168,6 +192,9 @@ export default function App() {
 
   const ageLabel =
     effectiveFilters.age === 'ALL' ? 'все возрасты' : `${effectiveFilters.age} лет`;
+
+  const monthLabel =
+    effectiveFilters.month === 'ALL' ? 'весь период' : formatMonthLabel(effectiveFilters.month);
 
   const analytics = useMemo(
     () => computeAnalytics(filteredSurveys, scopeLabel, ageLabel, groups),
@@ -382,6 +409,51 @@ export default function App() {
     showToast('Анкета перенесена');
   };
 
+  const handleBulkMoveSurveys = async (
+    surveyIds: string[],
+    location: LocationId,
+    groupId: string | null
+  ) => {
+    const idSet = new Set(surveyIds);
+    const nextSurveys = surveys.map((s) =>
+      idSet.has(s.id) ? { ...s, location, groupId } : s
+    );
+    await persistAll(groups, nextSurveys, planChecks);
+    const gName = groupId ? groups.find((g) => g.id === groupId)?.name : null;
+    showToast(
+      `Перенесено анкет (${surveyIds.length}) → ${LOCATION_MAP[location].name}${
+        gName ? ` · ${gName}` : ' · Без группы'
+      }`
+    );
+  };
+
+  const handleUpdateResolution = async (
+    surveyId: string,
+    patch: { resolutionStatus: ResolutionStatus; adminNote: string }
+  ) => {
+    const nowIso = new Date().toISOString();
+    const nextSurveys = surveys.map((s) => {
+      if (s.id !== surveyId) return s;
+      return {
+        ...s,
+        resolutionStatus: patch.resolutionStatus,
+        adminNote: patch.adminNote,
+        resolvedAt:
+          patch.resolutionStatus === 'resolved'
+            ? s.resolvedAt || nowIso
+            : undefined,
+      };
+    });
+    await persistAll(groups, nextSurveys, planChecks);
+    showToast(
+      patch.resolutionStatus === 'resolved'
+        ? 'Анкета отмечена как решённая'
+        : patch.resolutionStatus === 'in_progress'
+          ? 'Статус обновлён: «В работе»'
+          : 'Заметка сохранена'
+    );
+  };
+
   const handleUpdateSurveyIdentity = async (
     surveyId: string,
     patch: { child_name: string; parent_name: string; parent_contact: string }
@@ -408,13 +480,17 @@ export default function App() {
   };
 
   const handleExportJson = () => {
+    const nowIso = new Date().toISOString();
     const content = buildJsonBackup(groups, surveys, planChecks);
-    const dateStr = new Date().toISOString().slice(0, 10);
+    const dateStr = nowIso.slice(0, 10);
     downloadTextFile(
       `kiberone-backup-${dateStr}.json`,
       content,
       'application/json;charset=utf-8'
     );
+    saveLastBackupAt(nowIso);
+    setLastBackupAt(nowIso);
+    setBackupReminderDismissed(true);
     showToast('Резервная копия JSON сохранена');
   };
 
@@ -425,7 +501,7 @@ export default function App() {
 
       if (mode === 'replace') {
         await persistAll(backup.groups, backup.surveys, backup.planChecks);
-        setFilters({ location: 'ALL', groupId: 'ALL', age: 'ALL', privacy: 'ALL' });
+        setFilters({ location: 'ALL', groupId: 'ALL', age: 'ALL', privacy: 'ALL', month: 'ALL' });
         showToast(
           `База восстановлена: ${backup.groups.length} групп, ${backup.surveys.length} анкет`
         );
@@ -494,7 +570,7 @@ export default function App() {
 
   const handleClearAll = async () => {
     await persistAll([], [], {});
-    setFilters({ location: 'ALL', groupId: 'ALL', age: 'ALL', privacy: 'ALL' });
+    setFilters({ location: 'ALL', groupId: 'ALL', age: 'ALL', privacy: 'ALL', month: 'ALL' });
     setImportSummary(null);
     showToast('Локальное хранилище очищено');
   };
@@ -526,15 +602,27 @@ export default function App() {
   const hasAnyData = surveys.length > 0;
   const showEmptyForAnalytics = !hasAnyData && activeTab !== 'groups';
 
+  const daysSinceBackup = lastBackupAt
+    ? Math.floor((Date.now() - new Date(lastBackupAt).getTime()) / 86400000)
+    : null;
+  const showBackupReminder =
+    ready &&
+    hasAnyData &&
+    !backupReminderDismissed &&
+    (daysSinceBackup === null || daysSinceBackup >= 7);
+
   return (
     <div className="min-h-screen flex bg-canvas text-kiber-ink">
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        riskCount={analytics.urgentRows.length || analytics.riskRows.length}
+        riskCount={analytics.unresolvedUrgentRows.length || analytics.unresolvedRiskRows.length}
+        openRisksTotal={analytics.unresolvedRiskRows.length}
         commentsCount={analytics.notes.length}
         parentsCount={surveys.length}
         groupsCount={groups.length}
+        happyPct={analytics.happyPct}
+        extraYesPct={analytics.extraYesPct}
         planDone={planProgress.done}
         planTotal={planProgress.total}
       />
@@ -548,7 +636,26 @@ export default function App() {
             </h1>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowDataTransfer(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-line bg-white hover:bg-canvas text-kiber-ink text-xs sm:text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0"
+              title="Сохранить данные и перенести в другой браузер или компьютер"
+            >
+              <Save className="w-4 h-4 text-kiber-teal-dark" />
+              <span className="hidden md:inline">Сохранить данные</span>
+            </button>
+            {hasAnyData && (
+              <button
+                type="button"
+                onClick={() => setShowPrintReport(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-line bg-white hover:bg-canvas text-kiber-ink text-xs sm:text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0"
+              >
+                <FileDown className="w-4 h-4 text-kiber-ink-soft" />
+                <span className="hidden sm:inline">Сохранить PDF</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowQuickUpload(true)}
@@ -709,6 +816,25 @@ export default function App() {
                   <option value="15+">15+ лет</option>
                 </select>
 
+                {/* Month filter */}
+                {availableMonths.length > 0 && (
+                  <select
+                    value={effectiveFilters.month}
+                    onChange={(e) =>
+                      setFilters((p) => ({ ...p, month: e.target.value }))
+                    }
+                    aria-label="Период"
+                    className="px-3 py-1.5 rounded-lg border border-line bg-white text-xs font-semibold text-kiber-ink"
+                  >
+                    <option value="ALL">Весь период</option>
+                    {availableMonths.map((m) => (
+                      <option key={m.key} value={m.key}>
+                        {m.label} ({m.count})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
                 {/* Privacy filter */}
                 <select
                   value={effectiveFilters.privacy}
@@ -726,6 +852,35 @@ export default function App() {
 
               <div className="text-xs text-kiber-muted font-mono tabular-nums whitespace-nowrap">
                 {scopeLabel} · {filteredSurveys.length} анкет
+              </div>
+            </div>
+          )}
+
+          {/* Soft backup reminder banner */}
+          {showBackupReminder && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#f2d399] bg-[#fffaf0] px-4 py-2.5 text-xs text-[#7c4a03]">
+              <span>
+                {daysSinceBackup === null
+                  ? 'Данные хранятся только в этом браузере. Рекомендуем сохранить первую резервную копию JSON.'
+                  : `Последняя резервная копия JSON была ${daysSinceBackup} дн. назад — сохраните свежую копию, чтобы не потерять данные.`}
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleExportJson}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#f2d399] hover:bg-[#fef3dc] text-[#7c4a03] font-semibold transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Сохранить JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBackupReminderDismissed(true)}
+                  aria-label="Скрыть напоминание"
+                  className="p-1 rounded-md opacity-70 hover:opacity-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
             </div>
           )}
@@ -752,7 +907,7 @@ export default function App() {
             <div className="py-6">
               <EmptyState
                 title="Пока нет загруженных анкет"
-                description="Создайте первую группу для локации «Монгора» или «Победа» и добавьте файлы опросов родителей (.doc, .txt или .csv). Все данные сохраняются локально в вашем браузере."
+                description="Создайте первую группу для локации «Монгора» или «Победа» и добавьте файлы опросов родителей (.doc, .docx, .xlsx, .txt или .csv). Все данные сохраняются локально в вашем браузере."
                 onCreateGroup={(loc) =>
                   setGroupModal({ mode: 'create', location: loc || 'mongora' })
                 }
@@ -818,6 +973,7 @@ export default function App() {
                   initialExpandedId={expandedParentId}
                   onClearInitialExpanded={() => setExpandedParentId(null)}
                   onMoveSurvey={handleMoveSurvey}
+                  onBulkMoveSurveys={handleBulkMoveSurveys}
                   onUpdateIdentity={handleUpdateSurveyIdentity}
                   onDeleteSurvey={handleDeleteSurvey}
                 />
@@ -826,7 +982,8 @@ export default function App() {
               {activeTab === 'problems' && (
                 <ProblemsView
                   analytics={analytics}
-                  onOpenParent={(id) => setPreviewSurveyId(id)}
+                  onOpenParent={(id, orderedIds) => setPreviewState({ id, orderedIds })}
+                  onUpdateResolution={handleUpdateResolution}
                 />
               )}
 
@@ -834,10 +991,7 @@ export default function App() {
                 <CommentsView
                   surveys={filteredSurveys}
                   groups={groups}
-                  onOpenParent={(id) => {
-                    setExpandedParentId(id);
-                    setActiveTab('parents');
-                  }}
+                  onOpenParent={(id, orderedIds) => setPreviewState({ id, orderedIds })}
                 />
               )}
 
@@ -904,16 +1058,39 @@ export default function App() {
         />
       )}
 
-      {/* Survey Preview Popup Modal */}
-      {previewSurveyId &&
+      {/* Survey Preview Popup Modal with Prev/Next navigation */}
+      {previewState &&
         (() => {
-          const found = surveys.find((s) => s.id === previewSurveyId);
+          const found = surveys.find((s) => s.id === previewState.id);
           if (!found) return null;
+          const idx = previewState.orderedIds.indexOf(previewState.id);
+          const total = previewState.orderedIds.length;
           return (
             <SurveyModal
               survey={found}
               groups={groups}
-              onClose={() => setPreviewSurveyId(null)}
+              currentIndex={idx >= 0 ? idx : undefined}
+              totalCount={idx >= 0 ? total : undefined}
+              onPrev={
+                idx > 0
+                  ? () =>
+                      setPreviewState({
+                        id: previewState.orderedIds[idx - 1],
+                        orderedIds: previewState.orderedIds,
+                      })
+                  : undefined
+              }
+              onNext={
+                idx >= 0 && idx < total - 1
+                  ? () =>
+                      setPreviewState({
+                        id: previewState.orderedIds[idx + 1],
+                        orderedIds: previewState.orderedIds,
+                      })
+                  : undefined
+              }
+              onUpdateResolution={handleUpdateResolution}
+              onClose={() => setPreviewState(null)}
               onOpenInParentsTab={(id) => {
                 setExpandedParentId(id);
                 setActiveTab('parents');
@@ -921,6 +1098,35 @@ export default function App() {
             />
           );
         })()}
+
+      {/* PDF Report Export Modal */}
+      {showPrintReport && (
+        <PrintReportModal
+          analytics={analytics}
+          allSurveys={surveys}
+          groups={groups}
+          scopeLabel={scopeLabel}
+          ageLabel={ageLabel}
+          monthLabel={monthLabel}
+          checks={currentChecks}
+          onClose={() => setShowPrintReport(false)}
+        />
+      )}
+
+      {/* Save & Cross-Browser/PC Data Transfer Modal */}
+      {showDataTransfer && (
+        <DataTransferModal
+          groupsCount={groups.length}
+          surveysCount={surveys.length}
+          filteredCount={filteredSurveys.length}
+          storageEngine={storageEngine}
+          lastBackupAt={lastBackupAt}
+          onExportJson={handleExportJson}
+          onImportJson={handleImportJsonFile}
+          onExportCsv={handleExportCsv}
+          onClose={() => setShowDataTransfer(false)}
+        />
+      )}
 
       {/* Toast Notification */}
       {toast && (

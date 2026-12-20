@@ -8,26 +8,28 @@
   --color-kiber-teal-dark: #04868c;
   --color-kiber-teal-soft: #e8f8f9;
   --color-kiber-slate: #195467;
-  --color-kiber-ink: #26313b;
-  --color-kiber-ink-soft: #4a5968;
-  --color-kiber-muted: #6c7d8c;
+  --color-kiber-ink: #18222c;
+  --color-kiber-ink-soft: #2e3d4c;
+  --color-kiber-muted: #4b5b6b;
   --color-kiber-amber: #f4c914;
-  --color-kiber-amber-dark: #b38b00;
-  --color-kiber-coral: #b23a48;
+  --color-kiber-amber-dark: #92600e;
+  --color-kiber-coral: #a82838;
   --color-kiber-coral-bright: #dc2626;
-  --color-kiber-mint: #059669;
+  --color-kiber-mint: #047857;
 
-  --color-canvas: #f4f7f9;
+  --color-canvas: #f1f5f8;
   --color-surface: #ffffff;
-  --color-surface-subtle: #f8fafb;
-  --color-line: #e2e8ee;
-  --color-line-strong: #cbd5df;
+  --color-surface-subtle: #f6f9fb;
+  --color-line: #d6dfe7;
+  --color-line-strong: #b9c7d4;
 }
 
 @layer base {
   html,
   body {
     font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.5;
     background-color: var(--color-canvas);
     color: var(--color-kiber-ink);
     -webkit-font-smoothing: antialiased;
@@ -69,5 +71,38 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+  }
+  body * {
+    visibility: hidden;
+  }
+  .print-report-overlay,
+  .print-report-overlay * {
+    visibility: visible;
+  }
+  .print-report-overlay {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    backdrop-filter: none !important;
+  }
+  .print-report-shell {
+    max-width: none !important;
+    max-height: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+  .print-report-body {
+    overflow: visible !important;
+    padding: 0 !important;
   }
 }

@@ -11,7 +11,6 @@ import {
 import type { ReactNode } from 'react';
 import logoUrl from '../assets/kiberone-logo.jpg';
 import type { TabId } from '../types';
-import { RingProgress } from './Charts';
 
 interface NavItem {
   id: TabId;
@@ -24,18 +23,24 @@ export function Sidebar({
   activeTab,
   onSelectTab,
   riskCount,
+  openRisksTotal,
   commentsCount,
   parentsCount,
   groupsCount,
+  happyPct,
+  extraYesPct,
   planDone,
   planTotal,
 }: {
   activeTab: TabId;
   onSelectTab: (tab: TabId) => void;
   riskCount: number;
+  openRisksTotal: number;
   commentsCount: number;
   parentsCount: number;
   groupsCount: number;
+  happyPct: number;
+  extraYesPct: number;
   planDone: number;
   planTotal: number;
 }) {
@@ -69,8 +74,6 @@ export function Sidebar({
     { id: 'charts', label: 'Графики', icon: <BarChart3 className="w-[18px] h-[18px]" /> },
     { id: 'ai', label: 'Для ИИ', icon: <Sparkles className="w-[18px] h-[18px]" /> },
   ];
-
-  const planPct = planTotal > 0 ? Math.round((planDone / planTotal) * 100) : 0;
 
   return (
     <aside className="hidden lg:flex w-[256px] shrink-0 flex-col bg-gradient-to-b from-[#202b34] via-[#194656] to-[#0f646d] text-white sticky top-0 h-screen overflow-y-auto px-4 py-5 select-none">
@@ -121,14 +124,72 @@ export function Sidebar({
         })}
       </nav>
 
-      {/* Plan Progress Widget */}
+      {/* School Pulse Summary */}
       <div className="mt-auto pt-6">
-        <div className="rounded-xl bg-white/10 border border-white/15 px-4 py-4 text-center">
-          <RingProgress pct={planPct} size={92} stroke={8} />
-          <div className="mt-2.5 text-[13px] font-semibold text-white">Выполнено по плану</div>
-          <div className="mt-0.5 text-xs text-white/65 font-mono tabular-nums">
-            {planDone} из {planTotal} шагов
+        <div className="rounded-xl bg-white/10 border border-white/15 p-3.5 space-y-2.5">
+          <div className="text-[11px] font-semibold tracking-wide text-white/65">
+            Пульс школы
           </div>
+
+          {parentsCount > 0 ? (
+            <>
+              <div className="space-y-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('overview')}
+                  className="w-full flex items-center justify-between gap-2 px-2 py-1.5 -mx-2 rounded-lg hover:bg-white/10 transition-colors"
+                >
+                  <span className="text-white/80">Интерес детей</span>
+                  <span className="font-mono font-bold tabular-nums text-[#86EFAC]">
+                    {happyPct}%
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('problems')}
+                  className="w-full flex items-center justify-between gap-2 px-2 py-1.5 -mx-2 rounded-lg hover:bg-white/10 transition-colors"
+                >
+                  <span className="text-white/80">Открытых рисков</span>
+                  <span
+                    className={`font-mono font-bold tabular-nums ${
+                      openRisksTotal > 0 ? 'text-[#FCA5A5]' : 'text-white'
+                    }`}
+                  >
+                    {openRisksTotal}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('charts')}
+                  className="w-full flex items-center justify-between gap-2 px-2 py-1.5 -mx-2 rounded-lg hover:bg-white/10 transition-colors"
+                >
+                  <span className="text-white/80">Спрос 2 раза/нед.</span>
+                  <span className="font-mono font-bold tabular-nums text-[#FDE68A]">
+                    {extraYesPct}%
+                  </span>
+                </button>
+              </div>
+
+              <div className="pt-2 border-t border-white/15 flex items-center justify-between text-[11px] text-white/75 tabular-nums">
+                <span>Анкет: {parentsCount}</span>
+                {groupsCount > 0 && <span>Групп: {groupsCount}</span>}
+              </div>
+
+              {planDone > 0 && planTotal > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('plan')}
+                  className="w-full text-left text-[11px] text-kiber-teal hover:underline font-medium tabular-nums"
+                >
+                  План: {planDone} из {planTotal} шагов
+                </button>
+              )}
+            </>
+          ) : (
+            <p className="text-xs text-white/65 leading-snug">
+              Загрузите анкеты, чтобы увидеть показатели школы.
+            </p>
+          )}
         </div>
       </div>
     </aside>

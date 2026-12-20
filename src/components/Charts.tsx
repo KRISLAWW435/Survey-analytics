@@ -244,33 +244,44 @@ export function HorizontalBarList({
   items,
   maxVal,
   defaultColor = 'bg-kiber-teal',
+  displayMode = 'both',
 }: {
   items: BarItem[];
   maxVal: number;
   defaultColor?: string;
+  displayMode?: 'both' | 'pct' | 'count';
 }) {
   if (!items.length || maxVal <= 0) {
     return <p className="text-sm text-kiber-muted">Данных пока нет.</p>;
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3.5">
       {items.map((item) => {
-        const pct = Math.max(2, Math.min(100, Math.round((item.value / maxVal) * 100)));
-        const right = item.rightText ?? `${item.value} (${Math.round((item.value / Math.max(1, maxVal)) * 100)}%)`;
+        const rawPct = Math.round((item.value / maxVal) * 100);
+        const barPct = item.value <= 0 ? 0 : Math.max(2, Math.min(100, rawPct));
+        const right =
+          item.rightText ??
+          (displayMode === 'pct'
+            ? `${rawPct}%`
+            : displayMode === 'count'
+              ? `${item.value}`
+              : `${item.value} (${rawPct}%)`);
         return (
           <div key={item.label} className="space-y-1.5">
-            <div className="flex items-baseline justify-between gap-3 text-[13px]">
-              <span className="text-kiber-ink leading-snug">{item.label}</span>
-              <span className="font-mono text-xs font-semibold text-kiber-ink-soft whitespace-nowrap shrink-0 tabular-nums">
+            <div className="flex items-baseline justify-between gap-3 text-sm">
+              <span className="text-kiber-ink font-medium leading-snug">{item.label}</span>
+              <span className="font-mono text-[13px] font-bold text-kiber-ink whitespace-nowrap shrink-0 tabular-nums">
                 {right}
               </span>
             </div>
-            <div className="h-2 w-full bg-[#EDF2F6] rounded-full overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ${item.colorClass || defaultColor}`}
-                style={{ width: `${pct}%` }}
-              />
+            <div className="h-3 w-full bg-[#E5EDF2] rounded-full overflow-hidden">
+              {barPct > 0 && (
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${item.colorClass || defaultColor}`}
+                  style={{ width: `${barPct}%` }}
+                />
+              )}
             </div>
           </div>
         );
@@ -297,7 +308,7 @@ export function TutorStackedList({
         const labelTone = urgent
           ? 'text-kiber-coral'
           : st.issuePct >= 15
-            ? 'text-[#B45309]'
+            ? 'text-[#92400E]'
             : 'text-kiber-mint';
         const statusText =
           st.issueCount > 0
@@ -307,40 +318,47 @@ export function TutorStackedList({
         return (
           <div key={st.key} className="py-4 first:pt-1 last:pb-1 space-y-2.5">
             <div className="flex items-baseline justify-between gap-3 flex-wrap">
-              <span className="text-sm font-semibold text-kiber-ink">{st.label}</span>
-              <span className={`text-xs font-semibold tabular-nums whitespace-nowrap ${labelTone}`}>
+              <span className="text-[15px] font-bold text-kiber-ink">{st.label}</span>
+              <span className={`text-[13px] font-bold tabular-nums whitespace-nowrap ${labelTone}`}>
                 {statusText}
               </span>
             </div>
 
-            <div className="h-2.5 w-full rounded-full bg-[#EDF2F6] overflow-hidden flex">
+            <div className="h-3 w-full rounded-full bg-[#E5EDF2] overflow-hidden flex">
               {st.pImprove > 0 && (
-                <div className="bg-[#B23A48] h-full" style={{ width: `${st.pImprove}%` }} />
+                <div className="bg-kiber-coral h-full" style={{ width: `${st.pImprove}%` }} />
               )}
               {st.pNuance > 0 && (
-                <div className="bg-[#D97706] h-full" style={{ width: `${st.pNuance}%` }} />
+                <div className="bg-[#F4C914] h-full" style={{ width: `${st.pNuance}%` }} />
               )}
               {st.pGreat > 0 && (
-                <div className="bg-[#059669] h-full" style={{ width: `${st.pGreat}%` }} />
+                <div className="bg-kiber-mint h-full" style={{ width: `${st.pGreat}%` }} />
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-kiber-muted tabular-nums">
-              <span>
-                Нужно улучшить: <strong className="text-kiber-ink">{st.pImprove}%</strong> ({st.improve})
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[13px] text-kiber-ink-soft tabular-nums">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-3 rounded-sm bg-kiber-coral shrink-0" aria-hidden="true" />
+                <span>
+                  Нужно улучшить: <strong className="text-kiber-ink">{st.pImprove}%</strong> ({st.improve})
+                </span>
               </span>
-              <span>·</span>
-              <span>
-                Есть нюансы: <strong className="text-kiber-ink">{st.pNuance}%</strong> ({st.nuance})
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-3 rounded-sm bg-[#F4C914] shrink-0" aria-hidden="true" />
+                <span>
+                  Есть нюансы: <strong className="text-kiber-ink">{st.pNuance}%</strong> ({st.nuance})
+                </span>
               </span>
-              <span>·</span>
-              <span>
-                Всё отлично: <strong className="text-kiber-ink">{st.pGreat}%</strong> ({st.great})
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-3 rounded-sm bg-kiber-mint shrink-0" aria-hidden="true" />
+                <span>
+                  Всё отлично: <strong className="text-kiber-ink">{st.pGreat}%</strong> ({st.great})
+                </span>
               </span>
             </div>
 
             {withTips && st.issueCount > 0 && (
-              <p className="text-[13px] text-kiber-ink-soft leading-relaxed pt-0.5">
+              <p className="text-sm text-kiber-ink-soft leading-relaxed pt-0.5">
                 <strong className="text-kiber-ink">Рекомендация:</strong> {st.tip}
               </p>
             )}

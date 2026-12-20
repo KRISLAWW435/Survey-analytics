@@ -8,6 +8,23 @@ const STORE_SURVEYS = 'surveys';
 const STORE_META = 'meta';
 const META_PLAN_KEY = 'plan_checks';
 const LS_FALLBACK_KEY = 'kiberone_feedback_fallback_v2';
+const LS_LAST_BACKUP_KEY = 'kiberone_last_backup_at';
+
+export function loadLastBackupAt(): string | null {
+  try {
+    return localStorage.getItem(LS_LAST_BACKUP_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastBackupAt(iso: string): void {
+  try {
+    localStorage.setItem(LS_LAST_BACKUP_KEY, iso);
+  } catch {
+    // ignore quota errors
+  }
+}
 
 export interface LoadedDatabase {
   groups: GroupRecord[];
@@ -215,6 +232,12 @@ export function parseJsonBackup(rawText: string): BackupPayload {
       comment: String(s.comment || ''),
       parent_name: String(s.parent_name || ''),
       parent_contact: String(s.parent_contact || ''),
+      resolutionStatus:
+        s.resolutionStatus === 'in_progress' || s.resolutionStatus === 'resolved'
+          ? s.resolutionStatus
+          : 'open',
+      adminNote: typeof s.adminNote === 'string' ? s.adminNote : '',
+      resolvedAt: typeof s.resolvedAt === 'string' ? s.resolvedAt : undefined,
     })),
     planChecks: parsed.planChecks && typeof parsed.planChecks === 'object' ? parsed.planChecks : {},
   };
@@ -228,6 +251,12 @@ function escapeCsvCell(value: string): string {
   return str;
 }
 
+const RESOLUTION_LABELS: Record<string, string> = {
+  open: 'Открыта',
+  in_progress: 'В работе',
+  resolved: 'Решена',
+};
+
 export function buildCsvExport(surveys: SurveyRecord[], groups: GroupRecord[]): string {
   const groupNameMap = new Map(groups.map((g) => [g.id, g.name]));
   const headers = [
@@ -235,6 +264,8 @@ export function buildCsvExport(surveys: SurveyRecord[], groups: GroupRecord[]): 
     'Группа',
     'Файл источник',
     'Дата загрузки',
+    'Статус отработки',
+    'Заметка администратора',
     ...SURVEY_FIELD_ORDER.map((k) => FIELD_LABELS[k]),
   ];
   const lines = [headers.map(escapeCsvCell).join(';')];
@@ -244,6 +275,8 @@ export function buildCsvExport(surveys: SurveyRecord[], groups: GroupRecord[]): 
       s.groupId ? groupNameMap.get(s.groupId) || 'Без группы' : 'Без группы',
       s.sourceFile,
       s.uploadedAt.slice(0, 10),
+      RESOLUTION_LABELS[s.resolutionStatus || 'open'] || 'Открыта',
+      s.adminNote || '',
       ...SURVEY_FIELD_ORDER.map((k) => s[k] || ''),
     ];
     lines.push(row.map(escapeCsvCell).join(';'));

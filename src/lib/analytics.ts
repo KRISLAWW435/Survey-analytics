@@ -53,6 +53,99 @@ export interface CommentNote {
   text: string;
 }
 
+export interface MonthlyTrend {
+  monthKey: string;
+  label: string;
+  total: number;
+  happyPct: number;
+  issuePct: number;
+  teamGreatPct: number;
+}
+
+const RU_MONTHS_SHORT: Record<string, string> = {
+  янв: '01',
+  фев: '02',
+  мар: '03',
+  апр: '04',
+  май: '05',
+  мая: '05',
+  июн: '06',
+  июл: '07',
+  авг: '08',
+  сен: '09',
+  окт: '10',
+  ноя: '11',
+  дек: '12',
+};
+
+const RU_MONTHS_FULL = [
+  'Январь',
+  'Февраль',
+  'Март',
+  'Апрель',
+  'Май',
+  'Июнь',
+  'Июль',
+  'Август',
+  'Сентябрь',
+  'Октябрь',
+  'Ноябрь',
+  'Декабрь',
+];
+
+export function getSurveyMonthKey(r: SurveyRecord): string {
+  const raw = String(r.timestamp || '').trim();
+  if (raw) {
+    // YYYY-MM-DD or YYYY/MM/DD or YYYY.MM.DD
+    const isoMatch = raw.match(/(\d{4})[-./](\d{1,2})[-./](\d{1,2})/);
+    if (isoMatch) {
+      const m = Number(isoMatch[2]);
+      if (m >= 1 && m <= 12) return `${isoMatch[1]}-${String(m).padStart(2, '0')}`;
+    }
+    // DD.MM.YYYY or DD/MM/YYYY or DD-MM-YYYY
+    const dmyMatch = raw.match(/(\d{1,2})[-./](\d{1,2})[-./](\d{4})/);
+    if (dmyMatch) {
+      const m = Number(dmyMatch[2]);
+      if (m >= 1 && m <= 12) return `${dmyMatch[3]}-${String(m).padStart(2, '0')}`;
+    }
+    // Russian month name e.g. "12 декабря 2026"
+    const ruMatch = raw.toLowerCase().match(/(янв|фев|мар|апр|май|мая|июн|июл|авг|сен|окт|ноя|дек)[а-я]*\s+(\d{4})/);
+    if (ruMatch) {
+      return `${ruMatch[2]}-${RU_MONTHS_SHORT[ruMatch[1]]}`;
+    }
+    // Excel serial date (e.g. 45900)
+    if (/^\d{5}(\.\d+)?$/.test(raw)) {
+      const serial = Number(raw);
+      if (serial > 30000 && serial < 70000) {
+        const dt = new Date(Date.UTC(1899, 11, 30) + serial * 86400000);
+        if (!Number.isNaN(dt.getTime())) {
+          return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+        }
+      }
+    }
+  }
+  const uploaded = String(r.uploadedAt || '').slice(0, 7);
+  return /^\d{4}-\d{2}$/.test(uploaded) ? uploaded : '';
+}
+
+export function formatMonthLabel(monthKey: string): string {
+  const m = monthKey.match(/^(\d{4})-(\d{2})$/);
+  if (!m) return monthKey;
+  const idx = Number(m[2]) - 1;
+  return `${RU_MONTHS_FULL[idx] || m[2]} ${m[1]}`;
+}
+
+export function getAvailableMonths(surveys: SurveyRecord[]): Array<{ key: string; label: string; count: number }> {
+  const counts = new Map<string, number>();
+  surveys.forEach((s) => {
+    const mk = getSurveyMonthKey(s);
+    if (mk) counts.set(mk, (counts.get(mk) || 0) + 1);
+  });
+  return Array.from(counts.entries())
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([key, count]) => ({ key, label: formatMonthLabel(key), count }));
+}
+
 export function isEmptyVal(v: unknown): boolean {
   const s = String(v ?? '').trim();
   return !s || s === '—' || s === '-' || s.toLowerCase() === 'нет';
@@ -113,6 +206,9 @@ export function filterSurveys(surveys: SurveyRecord[], filters: FilterState): Su
       return false;
     }
     if (!inAgeBucket(r.child_age, filters.age)) return false;
+    if (filters.month && filters.month !== 'ALL' && getSurveyMonthKey(r) !== filters.month) {
+      return false;
+    }
     const named = isNamedSurvey(r);
     if (filters.privacy === 'ANON' && named) return false;
     if (filters.privacy === 'NAMED' && !named) return false;
@@ -176,7 +272,51 @@ export function computeAnalytics(
 
   const riskRows = rows.filter(hasRiskSurvey).sort((a, b) => Number(isUrgentSurvey(b)) - Number(isUrgentSurvey(a)));
   const urgentRows = riskRows.filter(isUrgentSurvey);
+  const unresolvedRiskRows = riskRows.filter((r) => r.resolutionStatus !== 'resolved');
+  const unresolvedUrgentRows = urgentRows.filter((r) => r.resolutionStatus !== 'resolved');
+  const resolvedRiskCount = riskRows.length - unresolvedRiskRows.length;
   const contactRows = rows.filter((r) => !isPlaceholderIdentity(r.parent_contact) || !isPlaceholderIdentity(r.parent_name));
+
+  // Monthly trends
+  const byMonth = new Map<string, SurveyRecord[]>();
+  rows.forEach((r) => {
+    const mk = getSurveyMonthKey(r);
+    if (!mk) return;
+    const arr = byMonth.get(mk) || [];
+    arr.push(r);
+    byMonth.set(mk, arr);
+  });
+  const monthlyTrends: MonthlyTrend[] = Array.from(byMonth.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([monthKey, mRows]) => {
+      const mTotal = mRows.length;
+      const mHappy = mRows.filter((r) => /удовольствием|охотно/i.test(r.attitude || '')).length;
+      const mIssues = mRows.filter((r) =>
+        TUTOR_FIELDS.some((f) => {
+          const c = classifyRating(r[f.key]);
+          return c === 'nuance' || c === 'improve';
+        })
+      ).length;
+      let tSum = 0;
+      let tGreat = 0;
+      TEAM_FIELDS.forEach((f) => {
+        mRows.forEach((r) => {
+          const c = classifyRating(r[f.key]);
+          if (c) {
+            tSum++;
+            if (c === 'great') tGreat++;
+          }
+        });
+      });
+      return {
+        monthKey,
+        label: formatMonthLabel(monthKey),
+        total: mTotal,
+        happyPct: mTotal ? Math.round((mHappy / mTotal) * 100) : 0,
+        issuePct: mTotal ? Math.round((mIssues / mTotal) * 100) : 0,
+        teamGreatPct: tSum ? Math.round((tGreat / tSum) * 100) : 0,
+      };
+    });
 
   const happyPct = n ? Math.round((happyCount / n) * 100) : 0;
   const resistPct = n ? Math.round((resistCount / n) * 100) : 0;
@@ -462,6 +602,10 @@ ${anonQuotes}`;
     teamGreatPct,
     riskRows,
     urgentRows,
+    unresolvedRiskRows,
+    unresolvedUrgentRows,
+    resolvedRiskCount,
+    monthlyTrends,
     contactRows,
     interests,
     barriers,

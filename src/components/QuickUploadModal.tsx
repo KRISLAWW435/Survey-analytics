@@ -162,7 +162,7 @@ export function QuickUploadModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!files.length) {
-      setError('Выберите хотя бы один файл анкеты (.doc, .txt или .csv).');
+      setError('Выберите хотя бы один файл анкеты (.doc, .docx, .xlsx, .txt или .csv).');
       return;
     }
     if (checking) return;
@@ -303,7 +303,7 @@ export function QuickUploadModal({
                 Перетащите файлы сюда или нажмите для выбора
               </div>
               <div className="text-xs text-kiber-muted mt-1.5 max-w-[260px] leading-relaxed">
-                Поддерживаются .doc, .txt и .csv (можно добавить сразу несколько десятков файлов)
+                Поддерживаются .doc, .docx, .xlsx, .xls, .txt и .csv (можно добавить сразу несколько файлов)
               </div>
               <span className="mt-4 inline-flex items-center px-3.5 py-1.5 rounded-lg bg-white border border-line text-xs font-semibold text-kiber-ink shadow-xs">
                 Выбрать файлы с компьютера
@@ -312,7 +312,7 @@ export function QuickUploadModal({
                 ref={inputRef}
                 type="file"
                 multiple
-                accept=".doc,.txt,.csv,.html,.htm,application/msword,text/plain,text/csv"
+                accept=".doc,.docx,.xlsx,.xls,.txt,.csv,.html,.htm,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/plain,text/csv"
                 className="hidden"
                 onChange={(e) => {
                   addFiles(e.target.files);
