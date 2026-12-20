@@ -1,6 +1,7 @@
 import { EMPTY_SURVEY_FIELDS, normalizeHeaderKey, resolveFieldKey } from '../constants';
 import type {
   FileImportDetail,
+  GroupRecord,
   ImportSummary,
   LocationId,
   SurveyDataFields,
@@ -41,6 +42,34 @@ export function buildFingerprint(fields: Partial<SurveyDataFields>): string {
   return keyParts
     .map((p) => String(p || '').trim().toLowerCase().replace(/\s+/g, ' '))
     .join('|');
+}
+
+export function buildExistingIndex(
+  surveys: SurveyRecord[],
+  groups: GroupRecord[],
+  locationLabels: Record<LocationId, string>
+): { fingerprints: Set<string>; sources: Map<string, string> } {
+  const groupNames = new Map(groups.map((g) => [g.id, g.name]));
+  const fingerprints = new Set<string>();
+  const sources = new Map<string, string>();
+
+  surveys.forEach((s) => {
+    const gName = s.groupId ? groupNames.get(s.groupId) : null;
+    const label = `«${s.sourceFile}» · ${locationLabels[s.location]}${
+      gName ? ` · ${gName}` : ' · Без группы'
+    }`;
+    const computedFp = buildFingerprint(s);
+    if (s.fingerprint && s.fingerprint.replace(/\|/g, '').length > 0) {
+      fingerprints.add(s.fingerprint);
+      if (!sources.has(s.fingerprint)) sources.set(s.fingerprint, label);
+    }
+    if (computedFp.replace(/\|/g, '').length > 0) {
+      fingerprints.add(computedFp);
+      if (!sources.has(computedFp)) sources.set(computedFp, label);
+    }
+  });
+
+  return { fingerprints, sources };
 }
 
 function mapRawObjectToFields(raw: Record<string, string>): SurveyDataFields | null {
@@ -324,17 +353,20 @@ export async function parseSurveyFiles(
     location: LocationId;
     groupId: string | null;
     existingFingerprints: Set<string>;
+    existingSources?: Map<string, string>;
     skipDuplicates?: boolean;
   }
 ): Promise<{ records: SurveyRecord[]; summary: ImportSummary }> {
   const files = Array.from(fileList || []);
   const seen = new Set(options.existingFingerprints);
+  const seenSources = new Map<string, string>(options.existingSources || []);
   const skipDup = options.skipDuplicates !== false;
   const records: SurveyRecord[] = [];
   const details: FileImportDetail[] = [];
 
   let addedRecords = 0;
   let duplicateRecords = 0;
+  let duplicateFiles = 0;
   let failedFiles = 0;
   const uploadedAt = new Date().toISOString();
 
@@ -389,15 +421,21 @@ export async function parseSurveyFiles(
 
       let fileAdded = 0;
       let fileDup = 0;
+      const dupWhere = new Set<string>();
 
       for (const fields of parsed) {
         const fp = buildFingerprint(fields);
         if (skipDup && fp.replace(/\|/g, '').length > 0 && seen.has(fp)) {
           fileDup++;
           duplicateRecords++;
+          const src = seenSources.get(fp);
+          if (src) dupWhere.add(src);
           continue;
         }
-        seen.add(fp);
+        if (fp.replace(/\|/g, '').length > 0) {
+          seen.add(fp);
+          seenSources.set(fp, `этой же загрузке, файл «${fileName}»`);
+        }
         fileAdded++;
         addedRecords++;
         records.push({
@@ -411,6 +449,17 @@ export async function parseSurveyFiles(
         });
       }
 
+      if (fileAdded === 0 && fileDup > 0) {
+        duplicateFiles++;
+      }
+
+      const whereText =
+        dupWhere.size === 1
+          ? ` (${Array.from(dupWhere)[0]})`
+          : dupWhere.size > 1
+            ? ` (в ${dupWhere.size} источниках)`
+            : '';
+
       details.push({
         fileName,
         status: fileAdded > 0 ? 'ok' : 'duplicate',
@@ -418,8 +467,12 @@ export async function parseSurveyFiles(
         duplicates: fileDup,
         message:
           fileAdded === 0 && fileDup > 0
-            ? 'Все анкеты из файла уже были добавлены ранее'
-            : undefined,
+            ? fileDup === 1
+              ? `Файл/анкета уже присутствует${whereText} — не добавлена`
+              : `Все анкеты (${fileDup}) уже присутствуют${whereText} — не добавлены`
+            : fileDup > 0
+              ? `Добавлено: ${fileAdded}, пропущено дубликатов: ${fileDup}${whereText}`
+              : undefined,
       });
     } catch {
       failedFiles++;
@@ -439,6 +492,7 @@ export async function parseSurveyFiles(
       totalFiles: files.length,
       addedRecords,
       duplicateRecords,
+      duplicateFiles,
       failedFiles,
       details,
     },

@@ -1,5 +1,5 @@
-import { CheckCircle2, AlertCircle, X } from 'lucide-react';
-import { useState } from 'react';
+import { AlertCircle, AlertTriangle, CheckCircle2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import type { ImportSummary } from '../types';
 
 export function ImportResultBanner({
@@ -9,35 +9,58 @@ export function ImportResultBanner({
   summary: ImportSummary;
   onDismiss: () => void;
 }) {
-  const [expanded, setExpanded] = useState(summary.failedFiles > 0);
   const hasErrors = summary.failedFiles > 0;
+  const hasDuplicates = summary.duplicateRecords > 0;
+  const hasWarnings = hasErrors || hasDuplicates;
+  const [expanded, setExpanded] = useState(hasWarnings);
+
+  useEffect(() => {
+    setExpanded(hasErrors || hasDuplicates);
+  }, [summary, hasErrors, hasDuplicates]);
 
   return (
     <div
+      role={hasWarnings ? 'alert' : 'status'}
       className={`rounded-xl border px-4 py-3.5 text-sm ${
-        hasErrors
+        hasWarnings
           ? 'bg-[#fffaf0] border-[#f2d399] text-[#7c4a03]'
           : 'bg-[#f0fdf8] border-[#b7ebd5] text-[#065f46]'
       }`}
     >
       <div className="flex items-start justify-between gap-3">
-        <div className="flex items-start gap-2.5">
+        <div className="flex items-start gap-2.5 min-w-0">
           {hasErrors ? (
-            <AlertCircle className="w-[18px] h-[18px] shrink-0 mt-0.5" />
+            <AlertCircle className="w-[18px] h-[18px] shrink-0 mt-0.5 text-kiber-coral" />
+          ) : hasDuplicates ? (
+            <AlertTriangle className="w-[18px] h-[18px] shrink-0 mt-0.5 text-[#b4690e]" />
           ) : (
             <CheckCircle2 className="w-[18px] h-[18px] shrink-0 mt-0.5" />
           )}
-          <div>
+          <div className="min-w-0">
             <div className="font-semibold">
-              Импорт завершён: добавлено анкет — <span className="font-mono tabular-nums">{summary.addedRecords}</span>
-              {' '}из файлов — <span className="font-mono tabular-nums">{summary.totalFiles}</span>
-            </div>
-            <div className="text-xs opacity-85 mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
-              {summary.duplicateRecords > 0 && (
-                <span>Пропущено дубликатов: {summary.duplicateRecords}</span>
+              {summary.addedRecords === 0 && hasDuplicates && !hasErrors ? (
+                <>
+                  Повторная загрузка: все выбранные анкеты уже присутствуют и не были добавлены
+                </>
+              ) : (
+                <>
+                  Импорт завершён: добавлено анкет —{' '}
+                  <span className="font-mono tabular-nums">{summary.addedRecords}</span> из файлов —{' '}
+                  <span className="font-mono tabular-nums">{summary.totalFiles}</span>
+                </>
               )}
-              {summary.failedFiles > 0 && (
-                <span>Не распознано файлов: {summary.failedFiles}</span>
+            </div>
+            <div className="text-xs opacity-90 mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
+              {hasDuplicates && (
+                <span className="font-medium">
+                  Пропущено дубликатов: {summary.duplicateRecords}
+                  {summary.duplicateFiles > 0 ? ` (файлов: ${summary.duplicateFiles})` : ''}
+                </span>
+              )}
+              {hasErrors && (
+                <span className="font-medium text-kiber-coral">
+                  Не распознано файлов: {summary.failedFiles}
+                </span>
               )}
               <button
                 type="button"
@@ -53,22 +76,48 @@ export function ImportResultBanner({
           type="button"
           onClick={onDismiss}
           aria-label="Скрыть отчёт"
-          className="p-1 rounded-md opacity-70 hover:opacity-100"
+          className="p-1 rounded-md opacity-70 hover:opacity-100 shrink-0"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
       {expanded && (
-        <div className="mt-3 pt-2.5 border-t border-black/10 space-y-1 max-h-40 overflow-y-auto text-xs">
+        <div className="mt-3 pt-2.5 border-t border-black/10 space-y-2 max-h-56 overflow-y-auto text-xs">
           {summary.details.map((d, idx) => (
-            <div key={`${d.fileName}_${idx}`} className="flex items-center justify-between gap-3">
-              <span className="truncate font-medium">{d.fileName}</span>
-              <span className="font-mono whitespace-nowrap shrink-0 tabular-nums">
+            <div
+              key={`${d.fileName}_${idx}`}
+              className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-3"
+            >
+              <div className="min-w-0">
+                <span className="font-semibold break-all">{d.fileName}</span>
+                {d.message && (
+                  <p
+                    className={`mt-0.5 leading-snug ${
+                      d.status === 'error'
+                        ? 'text-kiber-coral'
+                        : d.status === 'duplicate'
+                          ? 'text-[#924f06]'
+                          : 'opacity-85'
+                    }`}
+                  >
+                    {d.message}
+                  </p>
+                )}
+              </div>
+              <span
+                className={`font-mono whitespace-nowrap shrink-0 tabular-nums font-semibold ${
+                  d.status === 'error'
+                    ? 'text-kiber-coral'
+                    : d.status === 'duplicate'
+                      ? 'text-[#b4690e]'
+                      : 'text-[#065f46]'
+                }`}
+              >
                 {d.status === 'error'
-                  ? d.message || 'Ошибка'
+                  ? 'ошибка'
                   : d.status === 'duplicate'
-                    ? `дубль (${d.duplicates})`
+                    ? `уже есть (${d.duplicates})`
                     : `+${d.added}${d.duplicates > 0 ? ` · дублей: ${d.duplicates}` : ''}`}
               </span>
             </div>

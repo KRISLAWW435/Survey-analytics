@@ -82,6 +82,7 @@ export interface ImportSummary {
   totalFiles: number;
   addedRecords: number;
   duplicateRecords: number;
+  duplicateFiles: number;
   failedFiles: number;
   details: FileImportDetail[];
 }

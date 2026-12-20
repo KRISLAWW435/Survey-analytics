@@ -16,7 +16,7 @@ import { MobileNav, Sidebar } from './components/Sidebar';
 import { SurveyModal } from './components/SurveyModal';
 import { LOCATIONS, LOCATION_MAP, TAB_TITLES } from './constants';
 import { computeAnalytics, filterSurveys } from './lib/analytics';
-import { parseSurveyFiles } from './lib/parser';
+import { buildExistingIndex, buildFingerprint, parseSurveyFiles } from './lib/parser';
 import {
   buildCsvExport,
   buildJsonBackup,
@@ -35,6 +35,11 @@ import type {
   SurveyRecord,
   TabId,
 } from './types';
+
+const LOCATION_LABELS: Record<LocationId, string> = {
+  mongora: LOCATION_MAP.mongora.name,
+  pobeda: LOCATION_MAP.pobeda.name,
+};
 
 function makeGroupId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -64,6 +69,11 @@ export default function App() {
     group?: GroupRecord;
   } | null>(null);
   const [showQuickUpload, setShowQuickUpload] = useState(false);
+  const [quickUploadPreset, setQuickUploadPreset] = useState<{
+    location: LocationId;
+    groupId: string | null;
+    files: File[];
+  } | null>(null);
   const [importSummary, setImportSummary] = useState<ImportSummary | null>(null);
   const [expandedParentId, setExpandedParentId] = useState<string | null>(null);
   const [previewSurveyId, setPreviewSurveyId] = useState<string | null>(null);
@@ -76,7 +86,7 @@ export default function App() {
   const showToast = useCallback((message: string) => {
     setToast(message);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4000);
   }, []);
 
   // Load persisted browser data on boot (no demo files)
@@ -183,22 +193,28 @@ export default function App() {
       files: FileList | File[],
       location: LocationId,
       groupId: string | null,
-      groupsSnapshot?: GroupRecord[]
+      groupsSnapshot?: GroupRecord[],
+      surveysSnapshot?: SurveyRecord[],
+      prefixMessage?: string
     ) => {
       const targetGroups = groupsSnapshot ?? groups;
-      const existingFp = new Set(surveys.map((s) => s.fingerprint));
+      const baseSurveys = surveysSnapshot ?? surveys;
+      const existingIndex = buildExistingIndex(baseSurveys, targetGroups, LOCATION_LABELS);
+
       const { records, summary } = await parseSurveyFiles(files, {
         location,
         groupId,
-        existingFingerprints: existingFp,
+        existingFingerprints: existingIndex.fingerprints,
+        existingSources: existingIndex.sources,
         skipDuplicates: true,
       });
 
       setImportSummary(summary);
+      const prefix = prefixMessage ? `${prefixMessage} · ` : '';
 
       if (records.length > 0) {
         // Also upgrade existing matching records if they were missing identity fields
-        const nextSurveys = [...surveys];
+        const nextSurveys = [...baseSurveys];
         const toAdd: SurveyRecord[] = [];
         let updatedCount = 0;
         const contentKey = (r: SurveyRecord) =>
@@ -208,11 +224,16 @@ export default function App() {
 
         for (const rec of records) {
           const ck = contentKey(rec);
+          const hasContentKey = ck.replace(/\|/g, '').length > 0;
           const hasRecIdentity = Boolean(rec.child_name || rec.parent_name || rec.parent_contact);
-          const matchIdx = nextSurveys.findIndex(
-            (ex) => contentKey(ex) === ck && !(ex.child_name || ex.parent_name || ex.parent_contact)
-          );
-          if (hasRecIdentity && matchIdx !== -1) {
+          const matchIdx =
+            hasContentKey && hasRecIdentity
+              ? nextSurveys.findIndex(
+                  (ex) =>
+                    contentKey(ex) === ck && !(ex.child_name || ex.parent_name || ex.parent_contact)
+                )
+              : -1;
+          if (matchIdx !== -1) {
             nextSurveys[matchIdx] = {
               ...nextSurveys[matchIdx],
               child_name: rec.child_name,
@@ -228,17 +249,24 @@ export default function App() {
 
         const merged = [...toAdd, ...nextSurveys];
         await persistAll(targetGroups, merged, planChecks);
+
+        const dupSuffix =
+          summary.duplicateRecords > 0 ? ` · пропущено дублей: ${summary.duplicateRecords}` : '';
         if (updatedCount > 0 && toAdd.length === 0) {
-          showToast(`Обновлены имена в анкетах: ${updatedCount}`);
+          showToast(`${prefix}Обновлены имена в анкетах: ${updatedCount}${dupSuffix}`);
         } else if (updatedCount > 0) {
-          showToast(`Добавлено: ${toAdd.length}, обновлено имён: ${updatedCount}`);
+          showToast(`${prefix}Добавлено: ${toAdd.length}, обновлено имён: ${updatedCount}${dupSuffix}`);
         } else {
-          showToast(`Добавлено анкет: ${toAdd.length}`);
+          showToast(`${prefix}Добавлено анкет: ${toAdd.length}${dupSuffix}`);
         }
       } else if (summary.duplicateRecords > 0 && summary.failedFiles === 0) {
-        showToast('Все анкеты из выбранных файлов уже загружены ранее');
+        showToast(
+          summary.duplicateRecords === 1
+            ? `${prefix}Этот файл/анкета уже присутствует — повторно не добавлена`
+            : `${prefix}Повторные файлы/анкеты уже присутствуют (${summary.duplicateRecords}) — не добавлены`
+        );
       } else if (summary.failedFiles > 0) {
-        showToast('Не удалось распознать выбранные файлы');
+        showToast(`${prefix}Не удалось распознать выбранные файлы`);
       }
     },
     [groups, surveys, planChecks, persistAll, showToast]
@@ -263,24 +291,19 @@ export default function App() {
       const nextSurveys = surveys.map((s) =>
         s.groupId === oldGroup.id ? { ...s, location: payload.location } : s
       );
-      await persistAll(nextGroups, nextSurveys, planChecks);
 
       if (payload.files.length > 0) {
-        const existingFp = new Set(nextSurveys.map((s) => s.fingerprint));
-        const { records, summary } = await parseSurveyFiles(payload.files, {
-          location: payload.location,
-          groupId: oldGroup.id,
-          existingFingerprints: existingFp,
-          skipDuplicates: true,
-        });
-        setImportSummary(summary);
-        if (records.length > 0) {
-          await persistAll(nextGroups, [...records, ...nextSurveys], planChecks);
-          showToast(`Группа обновлена · добавлено анкет: ${records.length}`);
-        } else {
-          showToast('Группа обновлена');
-        }
+        await persistAll(nextGroups, nextSurveys, planChecks);
+        await importFilesInto(
+          payload.files,
+          payload.location,
+          oldGroup.id,
+          nextGroups,
+          nextSurveys,
+          'Группа обновлена'
+        );
       } else {
+        await persistAll(nextGroups, nextSurveys, planChecks);
         showToast('Группа обновлена');
       }
       return;
@@ -363,9 +386,11 @@ export default function App() {
     surveyId: string,
     patch: { child_name: string; parent_name: string; parent_contact: string }
   ) => {
-    const nextSurveys = surveys.map((s) =>
-      s.id === surveyId ? { ...s, ...patch } : s
-    );
+    const nextSurveys = surveys.map((s) => {
+      if (s.id !== surveyId) return s;
+      const updated = { ...s, ...patch };
+      return { ...updated, fingerprint: buildFingerprint(updated) };
+    });
     await persistAll(groups, nextSurveys, planChecks);
     showToast('Данные анкеты сохранены');
   };
@@ -417,18 +442,35 @@ export default function App() {
         }
       });
 
-      const seenFp = new Set(surveys.map((s) => s.fingerprint));
+      const seenFp = new Set<string>();
+      surveys.forEach((s) => {
+        if (s.fingerprint) seenFp.add(s.fingerprint);
+        const cfp = buildFingerprint(s);
+        if (cfp.replace(/\|/g, '').length > 0) seenFp.add(cfp);
+      });
       const newSurveys: SurveyRecord[] = [];
+      let skippedDuplicates = 0;
       backup.surveys.forEach((s) => {
-        if (!seenFp.has(s.fingerprint)) {
-          seenFp.add(s.fingerprint);
-          newSurveys.push(s);
+        const cfp = buildFingerprint(s);
+        if (
+          (s.fingerprint && seenFp.has(s.fingerprint)) ||
+          (cfp.replace(/\|/g, '').length > 0 && seenFp.has(cfp))
+        ) {
+          skippedDuplicates++;
+          return;
         }
+        if (s.fingerprint) seenFp.add(s.fingerprint);
+        if (cfp.replace(/\|/g, '').length > 0) seenFp.add(cfp);
+        newSurveys.push(s);
       });
 
       const nextChecks = { ...planChecks, ...backup.planChecks };
       await persistAll(Array.from(groupById.values()), [...newSurveys, ...surveys], nextChecks);
-      showToast(`Объединено: +${addedGroups} групп, +${newSurveys.length} анкет`);
+      showToast(
+        skippedDuplicates > 0
+          ? `Объединено: +${addedGroups} групп, +${newSurveys.length} анкет (пропущено дублей: ${skippedDuplicates})`
+          : `Объединено: +${addedGroups} групп, +${newSurveys.length} анкет`
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Ошибка чтения JSON-файла');
     }
@@ -749,7 +791,14 @@ export default function App() {
                   }
                   onDeleteGroup={handleDeleteGroup}
                   onDeleteGroupsBulk={handleDeleteGroupsBulk}
-                  onUploadToTarget={(files, loc, grpId) => importFilesInto(files, loc, grpId)}
+                  onUploadToTarget={(files, loc, grpId) => {
+                    setQuickUploadPreset({
+                      location: loc,
+                      groupId: grpId,
+                      files: Array.from(files),
+                    });
+                    setShowQuickUpload(true);
+                  }}
                   onDeleteFileFromGroup={handleDeleteFileFromGroup}
                   onSelectGroupAndOpen={(loc, grpId, tab) => {
                     setFilters((p) => ({ ...p, location: loc, groupId: grpId }));
@@ -819,6 +868,8 @@ export default function App() {
           mode={groupModal.mode}
           initialGroup={groupModal.group}
           defaultLocation={groupModal.location}
+          existingGroups={groups}
+          existingSurveys={surveys}
           onClose={() => setGroupModal(null)}
           onSave={handleSaveGroupModal}
         />
@@ -828,15 +879,26 @@ export default function App() {
       {showQuickUpload && (
         <QuickUploadModal
           groups={groups}
+          existingSurveys={surveys}
           defaultLocation={
-            effectiveFilters.location === 'ALL' ? 'mongora' : effectiveFilters.location
+            quickUploadPreset
+              ? quickUploadPreset.location
+              : effectiveFilters.location === 'ALL'
+                ? 'mongora'
+                : effectiveFilters.location
           }
           defaultGroupId={
-            effectiveFilters.groupId !== 'ALL' && effectiveFilters.groupId !== 'UNASSIGNED'
-              ? effectiveFilters.groupId
-              : null
+            quickUploadPreset
+              ? quickUploadPreset.groupId
+              : effectiveFilters.groupId !== 'ALL' && effectiveFilters.groupId !== 'UNASSIGNED'
+                ? effectiveFilters.groupId
+                : null
           }
-          onClose={() => setShowQuickUpload(false)}
+          initialFiles={quickUploadPreset?.files}
+          onClose={() => {
+            setShowQuickUpload(false);
+            setQuickUploadPreset(null);
+          }}
           onUpload={(files, loc, grpId) => importFilesInto(files, loc, grpId)}
           onRequestCreateGroup={(loc) => setGroupModal({ mode: 'create', location: loc })}
         />
@@ -865,7 +927,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 bg-kiber-ink text-white text-[13px] font-semibold px-4 py-2.5 rounded-lg shadow-lg whitespace-nowrap"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 bg-kiber-ink text-white text-[13px] font-semibold px-4 py-2.5 rounded-lg shadow-lg max-w-[calc(100vw-2rem)] text-center leading-snug"
         >
           {toast}
         </div>
